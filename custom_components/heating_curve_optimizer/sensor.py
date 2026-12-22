@@ -61,14 +61,16 @@ from .const import (
     DEFAULT_HEAT_CURVE_MIN_OUTDOOR,
     DEFAULT_IDLE_POWER_THRESHOLD_KW,
 )
+from .coordinator_weather import weather_now
 from .heatpump_model import HeatPumpConfig
 from .helpers import (
+    WATER_TEMPERATURE_RANGE,
     EnergyCounterRate,
     calculate_supply_temperature,
-    get_sensor_value,
     heat_is_measured,
     measured_heat_kw,
     read_power_kw,
+    read_temperature_c,
 )
 
 PARALLEL_UPDATES = 0
@@ -608,7 +610,9 @@ def _heat_pump_thermal_power(
     output — the compressor is not running.
     """
     power_kw = read_power_kw(hass, config.get(CONF_POWER_CONSUMPTION))
-    supply = get_sensor_value(hass, config.get(CONF_SUPPLY_TEMPERATURE_SENSOR), None)
+    supply = read_temperature_c(
+        hass, config.get(CONF_SUPPLY_TEMPERATURE_SENSOR), WATER_TEMPERATURE_RANGE
+    )
     if heat_is_measured(config):
         learned = getattr(optimization_coordinator, "learned_delta_t_correction", None)
         heat_kw = measured_heat_kw(
@@ -622,7 +626,8 @@ def _heat_pump_thermal_power(
         # Negative during a defrost: the heat pump draws heat from the water.
         cop = heat_kw / power_kw if power_kw and power_kw > 0 else 0.0
         return heat_kw, cop, supply, "measured"
-    if power_kw is None or not weather_coordinator.data:
+    weather = weather_now(weather_coordinator.data, dt_util.utcnow())
+    if power_kw is None or weather is None:
         return None
     idle_threshold = float(
         config.get(CONF_IDLE_POWER_THRESHOLD_KW, DEFAULT_IDLE_POWER_THRESHOLD_KW)
@@ -635,7 +640,7 @@ def _heat_pump_thermal_power(
         return None
     cop = HeatPumpConfig.from_config(config).cop_at(
         supply_temp=float(supply),
-        outdoor_temp=float(weather_coordinator.data["current_temperature"]),
+        outdoor_temp=weather.outdoor,
     )
     return max(0.0, power_kw) * cop, cop, float(supply), "cop_model"
 

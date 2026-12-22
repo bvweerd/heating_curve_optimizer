@@ -245,7 +245,10 @@ def test_cop_samples_come_from_windows(hass: HomeAssistant) -> None:
     )
     coordinator.heat_coordinator.weather_coordinator.data = {
         "current_temperature": 5.0,
-        "humidity_forecast": [85.0],
+        "temperature_forecast": [5.0] * 48,
+        "humidity_forecast": [85.0] * 48,
+        "forecast_start_utc": _minutes(0),
+        "timestamp": _minutes(0),
     }
     hass.states.async_set("sensor.heat", "4.0", {"unit_of_measurement": "kW"})
     hass.states.async_set("sensor.supply", "30.0")

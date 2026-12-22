@@ -35,7 +35,7 @@ DECC_DOMAIN = "dynamic_energy_contract_calculator"
 
 # battery_controller's own const.py keys (duplicated here rather than
 # imported - it's a separate, optional integration, not a dependency of
-# this one). Consumption/grid keys are lists there; the first entry is
+# this one). The grid keys are lists there; the first entry is
 # used as the single-sensor candidate this integration's own fields expect.
 #
 # electricity_consumption_sensors/electricity_production_sensors are
@@ -47,9 +47,12 @@ DECC_DOMAIN = "dynamic_energy_contract_calculator"
 # since updating, those keys no longer exist in entry.data/entry.options
 # at all. Reading them here would silently detect nothing on every
 # real-world install.
-_BC_CONF_POWER_CONSUMPTION_SENSORS = "power_consumption_sensors"
-_BC_CONF_GRID_IMPORT_SENSORS = "grid_import_sensors"
-_BC_CONF_GRID_EXPORT_SENSORS = "grid_export_sensors"
+#
+# Its "power consumption/production" sensors are the grid connection's import
+# and export power (W), not the heat pump's; its grid_import_sensors and
+# grid_export_sensors are kWh counters, which the PV-surplus layer cannot use.
+_BC_CONF_GRID_IMPORT_POWER_SENSORS = "power_consumption_sensors"
+_BC_CONF_GRID_EXPORT_POWER_SENSORS = "power_production_sensors"
 _BC_CONF_PRICE_SENSOR = "price_sensor"
 _BC_CONF_FEED_IN_PRICE_SENSOR = "feed_in_price_sensor"
 
@@ -64,7 +67,6 @@ _BATTERY_CONTROLLER_SOURCE = "Battery Controller"
 _DECC_SOURCE = "Dynamic Energy Contract Calculator"
 
 # Field names on this integration's own ConfigFlow instance.
-FIELD_POWER_CONSUMPTION = "power_consumption"
 FIELD_GRID_IMPORT_SENSOR = "grid_import_sensor"
 FIELD_GRID_EXPORT_SENSOR = "grid_export_sensor"
 FIELD_CONSUMPTION_PRICE_SENSOR = "consumption_price_sensor"
@@ -153,7 +155,7 @@ def _decc_price_sensor(
 
 
 def detect_main_flow_sensors(hass: HomeAssistant) -> dict[str, DetectedSensor]:
-    """Candidate sensors for the main setup wizard's power/grid/price
+    """Candidate sensors for the main setup wizard's grid/price
     fields. Only keys with an actual candidate are present - an empty dict
     when neither companion integration is configured, which is the common
     case and the reason this feature costs nothing for other installs.
@@ -168,19 +170,17 @@ def detect_main_flow_sensors(hass: HomeAssistant) -> dict[str, DetectedSensor]:
 
     bc_config = _first_configured_entry(hass, BATTERY_CONTROLLER_DOMAIN)
     if bc_config is not None:
-        power = _first_list_item(bc_config.get(_BC_CONF_POWER_CONSUMPTION_SENSORS))
-        if power:
-            detected[FIELD_POWER_CONSUMPTION] = DetectedSensor(
-                power, _BATTERY_CONTROLLER_SOURCE
-            )
-
-        grid_import = _first_list_item(bc_config.get(_BC_CONF_GRID_IMPORT_SENSORS))
+        grid_import = _first_list_item(
+            bc_config.get(_BC_CONF_GRID_IMPORT_POWER_SENSORS)
+        )
         if grid_import:
             detected[FIELD_GRID_IMPORT_SENSOR] = DetectedSensor(
                 grid_import, _BATTERY_CONTROLLER_SOURCE
             )
 
-        grid_export = _first_list_item(bc_config.get(_BC_CONF_GRID_EXPORT_SENSORS))
+        grid_export = _first_list_item(
+            bc_config.get(_BC_CONF_GRID_EXPORT_POWER_SENSORS)
+        )
         if grid_export:
             detected[FIELD_GRID_EXPORT_SENSOR] = DetectedSensor(
                 grid_export, _BATTERY_CONTROLLER_SOURCE

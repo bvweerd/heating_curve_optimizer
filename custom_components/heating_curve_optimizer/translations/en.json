@@ -903,7 +903,7 @@
     },
     "indoor_sensor_unavailable": {
       "title": "Indoor temperature sensor unavailable",
-      "description": "The indoor temperature sensor **{sensor}** is unavailable. Until it reports again, the optimizer assumes the room is at its target temperature and calibration is paused."
+      "description": "The indoor temperature sensor **{sensor}** is unavailable, reports an impossible temperature, or has not reported for 12 hours. Until it reports normally again, the optimizer assumes the room is at its target temperature and calibration is paused."
     },
     "comfort_schedule_unavailable": {
       "title": "Home schedule unavailable",

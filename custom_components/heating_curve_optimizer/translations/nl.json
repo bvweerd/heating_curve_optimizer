@@ -903,7 +903,7 @@
     },
     "indoor_sensor_unavailable": {
       "title": "Binnentemperatuursensor niet beschikbaar",
-      "description": "De binnentemperatuursensor **{sensor}** is niet beschikbaar. Tot hij weer meet, neemt de optimizer aan dat de ruimte op de doeltemperatuur is en staat de kalibratie stil."
+      "description": "De binnentemperatuursensor **{sensor}** is niet beschikbaar, meldt een onmogelijke temperatuur of heeft 12 uur niets gemeld. Tot hij weer normaal meet, neemt de optimizer aan dat de ruimte op de doeltemperatuur is en staat de kalibratie stil."
     },
     "comfort_schedule_unavailable": {
       "title": "Thuis-schema niet beschikbaar",

@@ -9,11 +9,9 @@ from homeassistant.util import dt as dt_util
 
 from custom_components.heating_curve_optimizer.helpers import (
     UNAVAILABLE_STATES,
-    _coerce_time_base,
-    _detect_interval_from_entries,
-    _drop_elapsed_periods,
+    _entry_start,
+    _interval_minutes,
     _normalize_price_value,
-    _skip_index_since_local_midnight,
     calculate_defrost_factor,
     calculate_pv_forecast,
     calculate_supply_temperature,
@@ -29,33 +27,15 @@ from custom_components.heating_curve_optimizer.helpers import (
 )
 
 
+def _detect_interval_from_entries(entries):
+    """Period length found from the timestamps of price entries."""
+    starts = [_entry_start(entry) for entry in entries or []]
+    return _interval_minutes(ts for ts in starts if ts is not None)
+
+
 def extract_price_forecast_with_interval(state):
     prices, _starts, interval = extract_price_forecast_with_timestamps(state)
     return prices, interval
-
-
-# === Time Base Tests ===
-
-
-def test_coerce_time_base_valid_integer():
-    """Test coercing valid integer time base."""
-    assert _coerce_time_base(60) == 60
-    assert _coerce_time_base(30) == 30
-
-
-def test_coerce_time_base_valid_float():
-    """Test coercing valid float time base."""
-    assert _coerce_time_base(60.0) == 60
-    assert _coerce_time_base(30.7) == 31  # Rounds to nearest
-
-
-def test_coerce_time_base_invalid():
-    """Test coercing invalid time base."""
-    assert _coerce_time_base(-5) is None
-    assert _coerce_time_base(0) is None
-    assert _coerce_time_base("invalid") is None
-    assert _coerce_time_base(None) is None
-    assert _coerce_time_base(float("nan")) is None
 
 
 # === Price Normalization Tests ===
@@ -232,30 +212,14 @@ def test_extract_price_forecast_wrapper():
     assert prices == [0.20, 0.25, 0.30]
 
 
-def test_extract_price_forecast_from_today_tomorrow():
-    """Test extracting from today/tomorrow attributes.
-
-    The BC implementation correctly skips entries from 'today' that have
-    already elapsed, using DST-aware index arithmetic. We mock the local
-    clock to midnight so that all today entries are still in the future.
-    """
-    state = State(
-        "sensor.price",
-        "0.25",
-        {
-            "today": [0.20, 0.21, 0.22],
-            "tomorrow": [0.23, 0.24],
-        },
-    )
-
-    midnight = datetime(2024, 1, 1, 0, 0, 0, tzinfo=UTC)
-    with (
-        patch("homeassistant.util.dt.now", return_value=midnight),
-        patch("homeassistant.util.dt.utcnow", return_value=midnight),
-    ):
-        prices, _interval = extract_price_forecast_with_interval(state)
-    assert len(prices) == 5
-    assert prices == [0.20, 0.21, 0.22, 0.23, 0.24]
+async def test_extract_price_forecast_from_today_tomorrow(hass, freezer):
+    """Lists without timestamps: today from midnight, then tomorrow."""
+    await hass.config.async_set_time_zone("UTC")
+    freezer.move_to(datetime(2024, 1, 1, 0, 0, 0, tzinfo=UTC))
+    today = [round(0.20 + i / 100, 2) for i in range(24)]
+    state = State("sensor.price", "0.25", {"today": today, "tomorrow": [0.23, 0.24]})
+    prices, _interval = extract_price_forecast_with_interval(state)
+    assert prices == [*today, 0.23, 0.24]
 
 
 # === Supply Temperature Calculation Tests ===
@@ -419,7 +383,7 @@ def test_extract_price_forecast_mixed_types():
 
 
 def test_extract_price_forecast_skips_invalid_values():
-    """Test extracting forecast skips invalid values."""
+    """An invalid value keeps its period, at the price before it."""
     state = State(
         "sensor.price",
         "0.25",
@@ -427,7 +391,7 @@ def test_extract_price_forecast_skips_invalid_values():
     )
 
     prices, _interval = extract_price_forecast_with_interval(state)
-    assert prices == [0.20, 0.30, 0.35]
+    assert prices == [0.20, 0.20, 0.30, 0.30, 0.35]
 
 
 # === Defrost Factor Tests ===
@@ -532,62 +496,47 @@ def test_normalize_price_value_nan_inf():
     assert _normalize_price_value(float("inf")) is None
 
 
-# === _skip_index_since_local_midnight Tests ===
+# === Elapsed periods ===
 
 
-def test_skip_index_since_local_midnight_basic():
-    """At 14:00 with 60-min interval, skip index should be 14."""
-    now_local = datetime(2024, 6, 15, 14, 0, 0, tzinfo=UTC)
-    assert _skip_index_since_local_midnight(now_local, 60) == 14
+@pytest.mark.parametrize(
+    ("local", "length", "first_index"),
+    [
+        (datetime(2024, 6, 15, 14, 0, tzinfo=UTC), 24, 14),
+        (datetime(2024, 6, 15, 14, 45, tzinfo=UTC), 24, 14),
+        (datetime(2024, 6, 15, 14, 30, tzinfo=UTC), 48, 29),
+    ],
+)
+async def test_daily_list_starts_at_the_current_period(
+    hass, freezer, local, length, first_index
+):
+    """Elapsed periods of a list without timestamps are skipped."""
+    await hass.config.async_set_time_zone("UTC")
+    freezer.move_to(local)
+    state = State("sensor.price", "0", {"today": [i / 100 for i in range(length)]})
+    prices, _interval = extract_price_forecast_with_interval(state)
+    assert prices[0] == pytest.approx(first_index / 100)
+    assert len(prices) == length - first_index
 
 
-def test_skip_index_since_local_midnight_partial():
-    """At 14:45 with 60-min interval, only 14 complete periods have elapsed."""
-    now_local = datetime(2024, 6, 15, 14, 45, 0, tzinfo=UTC)
-    assert _skip_index_since_local_midnight(now_local, 60) == 14
-
-
-def test_skip_index_since_local_midnight_30min():
-    """At 14:30 with 30-min interval, 29 complete 30-min periods have elapsed."""
-    now_local = datetime(2024, 6, 15, 14, 30, 0, tzinfo=UTC)
-    assert _skip_index_since_local_midnight(now_local, 30) == 29
-
-
-# === _drop_elapsed_periods Tests ===
-
-
-def test_drop_elapsed_periods_all_future():
-    """No periods should be dropped when all are in the future."""
-    now = datetime(2024, 6, 15, 12, 0, 0, tzinfo=UTC)
-    prices = [0.20, 0.25, 0.30]
-    start_times = [
-        datetime(2024, 6, 15, 12, 0, 0, tzinfo=UTC),
-        datetime(2024, 6, 15, 13, 0, 0, tzinfo=UTC),
-        datetime(2024, 6, 15, 14, 0, 0, tzinfo=UTC),
+@pytest.mark.parametrize(
+    ("now", "expected"),
+    [
+        (datetime(2024, 6, 15, 12, 0, tzinfo=UTC), [0.20, 0.25, 0.30]),
+        (datetime(2024, 6, 15, 14, 30, tzinfo=UTC), [0.30]),
+    ],
+)
+def test_elapsed_periods_are_dropped(freezer, now, expected):
+    """Only periods that have not ended yet are returned."""
+    freezer.move_to(now)
+    entries = [
+        {"start": f"2024-06-15T{12 + i}:00:00+00:00", "value": v}
+        for i, v in enumerate([0.20, 0.25, 0.30])
     ]
-    with patch("homeassistant.util.dt.utcnow", return_value=now):
-        kept_prices, kept_times, _interval = _drop_elapsed_periods(
-            prices, start_times, 60
-        )
-    assert kept_prices == [0.20, 0.25, 0.30]
-    assert len(kept_times) == 3
-
-
-def test_drop_elapsed_periods_past_entries_dropped():
-    """Periods that ended before now should be dropped."""
-    now = datetime(2024, 6, 15, 14, 30, 0, tzinfo=UTC)
-    prices = [0.20, 0.25, 0.30]
-    start_times = [
-        datetime(2024, 6, 15, 12, 0, 0, tzinfo=UTC),  # ended 13:00 → past
-        datetime(2024, 6, 15, 13, 0, 0, tzinfo=UTC),  # ended 14:00 → past
-        datetime(2024, 6, 15, 14, 0, 0, tzinfo=UTC),  # ends 15:00 → future
-    ]
-    with patch("homeassistant.util.dt.utcnow", return_value=now):
-        kept_prices, kept_times, _interval = _drop_elapsed_periods(
-            prices, start_times, 60
-        )
-    assert kept_prices == [0.30]
-    assert len(kept_times) == 1
+    state = State("sensor.price", "0.5", {"raw_today": entries})
+    prices, starts, _interval = extract_price_forecast_with_timestamps(state)
+    assert prices == expected
+    assert starts[-1] == datetime(2024, 6, 15, 14, 0, tzinfo=UTC)
 
 
 # === calculate_pv_forecast Tests ===
