@@ -25,6 +25,13 @@ deployments to migrate from.
 - Setup offers Battery Controller's grid power sensors as grid sensors; its
   grid import meter was offered as the heat pump's power sensor.
 - Expert calibration settings are used everywhere they apply.
+- Window solar gain: the heat gain coefficient derived from the glazing
+  U-value was upside down (plain double glazing 0.30, triple 0.70). It is now
+  0.75 and 0.50; the default (U 1.2) stays 0.62.
+- Editing a zone shows the target and comfort band in use, and saving it
+  replaces the values set with the number or climate entities; those used to
+  win silently, also over a newly added zone.
+- Deleting the integration also deletes what it learned from `.storage`.
 
 ### Building model
 - Ventilation: one *natural* type instead of basic/standard/leaky, one

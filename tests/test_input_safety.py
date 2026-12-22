@@ -391,3 +391,19 @@ async def test_learned_gas_output_is_written_on_unload(
     async_fire_time_changed(hass, dt_util.utcnow() + timedelta(minutes=5))
     await hass.async_block_till_done()
     assert key not in hass_storage
+
+
+async def test_removing_the_entry_deletes_what_it_learned(
+    hass: HomeAssistant, mock_open_meteo, price_state, hass_storage
+) -> None:
+    entry = make_entry(zones=2)
+    await setup_entry(hass, entry)
+    second = list(entry.subentries)[1]
+    zones = (entry.entry_id, f"{entry.entry_id}_{second}")
+    names = ("thermal_calibration", "mass_model", "gas_output", "energy_signature")
+    keys = [f"{DOMAIN}_{zone}_{name}" for zone in zones for name in names]
+    for key in keys:
+        hass_storage[key] = {"version": 1, "key": key, "data": {}}
+    assert await hass.config_entries.async_remove(entry.entry_id)
+    await hass.async_block_till_done()
+    assert not [key for key in hass_storage if entry.entry_id in key]

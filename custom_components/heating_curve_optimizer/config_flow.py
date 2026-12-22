@@ -233,6 +233,35 @@ class HeatingCurveOptimizerOptionsFlow(OptionsFlow):
 class HeatingZoneSubentryFlow(ConfigSubentryFlow):
     """Add or edit a heating zone."""
 
+    def _live_setpoints(self, subentry_id: str | None) -> dict[str, Any]:
+        """Setpoints that the number and climate entities keep in the entry's
+        options, when they belong to this zone: the first one, or the one
+        about to become the first. They override the zone's own settings."""
+        entry = self._get_entry()
+        first = next(
+            (
+                key
+                for key, subentry in entry.subentries.items()
+                if subentry.subentry_type == ZONE_SUBENTRY_TYPE
+            ),
+            None,
+        )
+        if first != subentry_id:
+            return {}
+        return {
+            key: value
+            for key, value in entry.options.items()
+            if key in ENTITY_MANAGED_OPTIONS and value is not None
+        }
+
+    def _drop_live_setpoints(self, subentry_id: str | None) -> None:
+        """Make the setpoints entered in the form the ones in use."""
+        if live := self._live_setpoints(subentry_id):
+            entry = self._get_entry()
+            self.hass.config_entries.async_update_entry(
+                entry, options={k: v for k, v in entry.options.items() if k not in live}
+            )
+
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
     ) -> SubentryFlowResult:
@@ -241,6 +270,7 @@ class HeatingZoneSubentryFlow(ConfigSubentryFlow):
         if user_input is not None:
             data, error = validate_zone_input(user_input)
             if error is None:
+                self._drop_live_setpoints(None)
                 return self.async_create_entry(title=data["name"], data=data)
             errors["base"] = error
         return self.async_show_form(
@@ -258,13 +288,17 @@ class HeatingZoneSubentryFlow(ConfigSubentryFlow):
         if user_input is not None:
             data, error = validate_zone_input(user_input)
             if error is None:
+                self._drop_live_setpoints(subentry.subentry_id)
                 return self.async_update_and_abort(
                     self._get_entry(), subentry, title=data["name"], data=data
                 )
             errors["base"] = error
         return self.async_show_form(
             step_id="reconfigure",
-            data_schema=build_zone_schema(user_input or dict(subentry.data)),
+            data_schema=build_zone_schema(
+                user_input
+                or {**subentry.data, **self._live_setpoints(subentry.subentry_id)}
+            ),
             errors=errors,
         )
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 from datetime import datetime
+from itertools import pairwise
 
 
 def _solar_position(
@@ -214,13 +215,23 @@ def calculate_pv_forecast(
 WINDOW_AZIMUTH_DEG = {"east": 90.0, "south": 180.0, "west": 270.0}
 
 
+# Typical glazing (U-value in W/(m²·K), solar heat gain coefficient): triple,
+# coated double (HR++), plain double and single glass.
+_GLAZING_SHGC = ((0.5, 0.45), (0.8, 0.5), (1.2, 0.62), (2.8, 0.75), (5.8, 0.85))
+
+
 def window_shgc(glass_u_value: float) -> float:
     """Solar heat gain coefficient estimated from the glazing U-value.
 
     Better-insulating glazing (more panes, coatings) lets through less
-    solar heat: ~0.7 for double glazing down to ~0.5 for triple glazing.
+    solar heat. Interpolated between typical glazing types.
     """
-    return max(0.3, min(0.8, 0.7 - (glass_u_value - 0.8) * 0.2))
+    if glass_u_value <= _GLAZING_SHGC[0][0]:
+        return _GLAZING_SHGC[0][1]
+    for (u0, g0), (u1, g1) in pairwise(_GLAZING_SHGC):
+        if glass_u_value <= u1:
+            return g0 + (g1 - g0) * (glass_u_value - u0) / (u1 - u0)
+    return _GLAZING_SHGC[-1][1]
 
 
 def calculate_window_solar_gain(

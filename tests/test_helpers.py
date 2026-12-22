@@ -28,6 +28,7 @@ from custom_components.heating_curve_optimizer.price_forecast import (
 from custom_components.heating_curve_optimizer.solar import (
     calculate_pv_forecast,
     calculate_window_solar_gain,
+    window_shgc,
 )
 
 
@@ -856,3 +857,12 @@ def test_offset_ramp_never_exceeds_the_configured_rate(step, delta, expected):
     assert offset_ramp(step, delta) == expected
     changes, every = expected
     assert changes / (every * step) <= 1 / delta + 1e-9
+
+
+def test_window_shgc_rises_with_the_glazing_u_value():
+    """Triple glazing lets through less sun than coated and plain double."""
+    triple, coated, double, single = map(window_shgc, (0.8, 1.2, 2.8, 5.8))
+    assert 0.4 < triple < coated < double < single < 0.9
+    assert coated == pytest.approx(0.62)
+    assert window_shgc(0.1) == pytest.approx(0.45)
+    assert window_shgc(9.0) == single
