@@ -49,6 +49,10 @@ else:
 
 _LOGGER = logging.getLogger(__name__)
 
+# A TypedDict before Home Assistant 2026.12, a dataclass from then on. Type
+# checkers accept expanding a plain dict only for the latter.
+_new_device_info = cast("Callable[..., DeviceInfo]", DeviceInfo)
+
 # Stores of one zone, named <domain>_<zone id>_<name>.
 LEARNED_DATA_STORES = (
     "thermal_calibration",
@@ -171,7 +175,7 @@ def _child_device(
         info["via_device_id"] = parent_device_id
     else:
         info["via_device"] = (DOMAIN, entry.entry_id)
-    return cast(DeviceInfo, info)
+    return _new_device_info(**info)
 
 
 def _schedule_first_refresh(
@@ -300,15 +304,18 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await weather_coordinator.async_refresh()
 
     sw_version = _MANIFEST.get("version", "unknown")
-    device = DeviceInfo(
-        identifiers={(DOMAIN, entry.entry_id)},
-        name="Heating Curve Optimizer",
-        manufacturer="Heating Curve Optimizer",
-        model="Heat pump optimizer",
-        sw_version=sw_version,
-    )
+    device_fields: dict[str, Any] = {
+        "identifiers": {(DOMAIN, entry.entry_id)},
+        "name": "Heating Curve Optimizer",
+        "manufacturer": "Heating Curve Optimizer",
+        "model": "Heat pump optimizer",
+        "sw_version": sw_version,
+    }
+    device = _new_device_info(**device_fields)
     dev_reg = dr.async_get(hass)
-    parent = dev_reg.async_get_or_create(config_entry_id=entry.entry_id, **device)
+    parent = dev_reg.async_get_or_create(
+        config_entry_id=entry.entry_id, **device_fields
+    )
 
     zone_subentries = _zone_subentries(entry)
     heat_coordinator: HeatCalculationCoordinator | None = None
