@@ -1,48 +1,41 @@
 # Development
 
-## Setup
-
 ```bash
 python3.13 -m venv .venv && . .venv/bin/activate
 pip install -r requirements.txt pre-commit mypy
 pre-commit install
-```
 
-## Checks
-
-```bash
 pre-commit run --all-files   # pyupgrade, codespell, ruff, mypy (strict)
-pytest                       # includes coverage floor
+pytest                       # includes the coverage floor
+mkdocs build --strict        # docs; pip install -r requirements-docs.txt
 ```
 
 CI runs the same on Python 3.13 and 3.14 against the latest Home Assistant,
-plus hassfest and HACS validation.
+plus hassfest and HACS validation. If `pip` picks library versions that the
+installed Home Assistant does not accept, install once more with its own
+constraints, as the *Test* job in `.github/workflows/ci.yml` does.
 
 ## Layout
 
+Everything is in `custom_components/heating_curve_optimizer/`.
+
 | Module | Responsibility |
 |---|---|
-| `building_model.py` | 1R1C / mass-air building and emitter model (pure Python). |
-| `mass_model.py` | Mass temperature observer, 5-minute history, coupling learning, measured COP check. |
-| `heatpump_model.py` | The single COP implementation. |
-| `thermal_optimizer.py` | DP optimizer and baseline (pure Python). |
-| `calibration.py` | Building, COP and emitter fits, quality gates, residual diagnosis; persisted. |
-| `repairs.py` | Fix flow that switches a zone's calibration to *Apply*. |
-| `coordinator_weather.py` / `coordinator_heat.py` / `coordinator_optimization.py` | Data pipeline. |
-| `gas_boiler_model.py` / `gas_boiler_coordinator.py` | Hybrid advice. |
+| `building_model.py`, `heatpump_model.py`, `gas_boiler_model.py` | Physics: building and emitters, the single COP implementation, gas cost. Pure Python. |
+| `thermal_optimizer.py` | DP optimizer and baseline. Pure Python. |
+| `mass_model.py`, `energy_signature.py`, `calibration.py`, `gas_boiler_heat.py` | Learning from measurements; `linear_solver.py` solves the fits. |
+| `coordinator_weather.py` → `coordinator_heat.py` → `coordinator_optimization.py` → `gas_boiler_coordinator.py` | The data pipeline. |
+| `optimization_state.py` → `optimization_model.py` → `optimization_learning.py` → `optimization_calibration.py` | Base classes of the optimization coordinator: settings and readings, the zone's model, feeding the learners, calibration and accuracy. |
 | `realtime_controller.py` | PV-surplus layer. |
-| `helpers.py` | Price parsing, time alignment, solar geometry, sensor reading. |
-| `sensor.py` | Entity descriptions over coordinator data. |
-| `config_flow.py` | Main flow, options flow and subentry flows. |
-
-`scripts/validate_diagnostics.py` replays the validation history of a
-diagnostics download (see [Troubleshooting](troubleshooting.md#validating-the-models-after-a-few-days)).
+| `price_forecast.py`, `solar.py`, `helpers.py` | Price formats, sun and PV, sensor readings and time alignment. |
+| `sensor.py`, `binary_sensor.py`, `number.py`, `climate.py` | Entities, mostly descriptions over coordinator data. |
+| `config_flow.py`, `config_schemas.py` | Flows, and their forms and validation. |
+| `companion_integrations.py`, `repairs.py`, `diagnostics.py` | Sensor detection, the calibration fix flow, diagnostics. |
 
 ## Tests
 
-- `tests/test_thermal_optimizer.py` checks energy conservation, comfort,
-  horizon-end behaviour, slow drift and a brute-force comparison.
-- `tests/test_init.py` sets up the whole integration against a mocked
-  open-meteo and price sensor.
-- Translations: `strings.json` is the source; `translations/en.json` is an
-  identical copy and `translations/nl.json` has the same keys.
+`tests/conftest.py` has `make_entry()` and `setup_entry()` for a full setup
+against a mocked open-meteo and price sensor. `test_thermal_optimizer.py`
+checks energy conservation, comfort and slow drift, and compares the
+optimizer with brute force; `test_price_forecast.py` and
+`test_input_safety.py` cover missing, stale and implausible input.
