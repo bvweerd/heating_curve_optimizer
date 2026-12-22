@@ -1,11 +1,16 @@
 """Test the const module."""
 
+import json
+from pathlib import Path
+
 from custom_components.heating_curve_optimizer.const import (
     DEFAULT_VENTILATION_TYPE,
     VENTILATION_TYPES,
     calculate_htc_from_energy_label,
     calculate_ventilation_htc,
 )
+
+INTEGRATION = Path(__file__).parents[1] / "custom_components/heating_curve_optimizer"
 
 
 def test_calculate_ventilation_htc_natural():
@@ -142,11 +147,13 @@ def test_calculate_htc_with_zero_degree_days():
 
 
 def test_ventilation_types_all_have_ach():
-    """Test that all ventilation types have ACH defined."""
+    """Every ventilation type has an air change rate and a label in the form."""
+    strings = json.loads((INTEGRATION / "strings.json").read_text(encoding="utf-8"))
+    assert set(VENTILATION_TYPES) == set(
+        strings["selector"]["ventilation_type"]["options"]
+    )
     for data in VENTILATION_TYPES.values():
         assert "ach" in data
-        assert "name_en" in data
-        assert "name_nl" in data
         assert data["ach"] > 0
 
 

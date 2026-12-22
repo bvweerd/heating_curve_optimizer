@@ -62,20 +62,12 @@ from .const import (
     ENERGY_LABELS,
     calculate_htc_from_energy_label,
 )
+from .linear_solver import solve_linear
 
 _LOGGER = logging.getLogger(__name__)
 
 STORAGE_VERSION = 2
 
-# Module-level aliases for backward compatibility (used by coordinator imports).
-CALIBRATION_WINDOW = DEFAULT_CALIBRATION_WINDOW
-MIN_SAMPLES_TO_APPLY = DEFAULT_MIN_SAMPLES_TO_APPLY
-MIN_R_SQUARED = DEFAULT_MIN_R_SQUARED
-MIN_SHARE_EACH_DIRECTION = DEFAULT_MIN_SHARE_EACH_DIRECTION
-MIN_INDOOR_TEMP_DELTA_C = DEFAULT_MIN_INDOOR_TEMP_DELTA
-PRIOR_STRENGTH = DEFAULT_PRIOR_STRENGTH
-RATIO_BOUNDS = (DEFAULT_RATIO_BOUNDS_LOWER, DEFAULT_RATIO_BOUNDS_UPPER)
-SOLAR_FACTOR_BOUNDS = (0.0, DEFAULT_SOLAR_FACTOR_BOUNDS_UPPER)
 INTERNAL_GAIN_MAX_W_PER_M2 = DEFAULT_INTERNAL_GAIN_MAX_W_PER_M2
 
 # Calibration modes (zone setting).
@@ -109,7 +101,6 @@ RESULT_NO_INDOOR_SENSOR = "no_indoor_sensor"
 RESULT_NO_POWER_READING = "no_power_reading"
 RESULT_ELAPSED_GAP = "elapsed_gap"
 RESULT_MISSING_BUILDING_CONFIG = "missing_building_config"
-RESULT_STEP_TOO_SMALL = "step_too_small"
 RESULT_EXCLUDED_DHW = "excluded_dhw"
 RESULT_EXCLUDED_WINDOW = "excluded_window_open"
 RESULT_EXCLUDED_JUMP = "excluded_temperature_jump"
@@ -344,23 +335,6 @@ class FitResult:
         return self.thermal_mass_kwh_per_k / (self.ua_w_per_k / 1000.0)
 
 
-def _solve(matrix: list[list[float]], vector: list[float]) -> list[float] | None:
-    """Gaussian elimination with partial pivoting; None if singular."""
-    n = len(vector)
-    a = [row[:] + [vector[i]] for i, row in enumerate(matrix)]
-    for col in range(n):
-        pivot = max(range(col, n), key=lambda r: abs(a[r][col]))
-        if abs(a[pivot][col]) < 1e-12:
-            return None
-        a[col], a[pivot] = a[pivot], a[col]
-        for r in range(n):
-            if r != col:
-                factor = a[r][col] / a[col][col]
-                for c in range(col, n + 1):
-                    a[r][c] -= factor * a[col][c]
-    return [a[i][n] / a[i][i] for i in range(n)]
-
-
 # Gas-heated observation windows needed before the COP scale is learned.
 MIN_GAS_SAMPLES = 5
 
@@ -379,7 +353,7 @@ def _ridge(
         lam = prior_strength * max(ata[i][i] / len(rows), 1e-9)
         ata[i][i] += lam
         aty[i] += lam * prior_x[i]
-    return _solve(ata, aty)
+    return solve_linear(ata, aty)
 
 
 def fit_building(
@@ -500,9 +474,6 @@ def _fit_building(
 
 # --- Phase 2: COP curve from measured heat --------------------------------
 
-MIN_COP_SAMPLES = DEFAULT_MIN_COP_SAMPLES
-COP_SCALE_BOUNDS = (DEFAULT_COP_SCALE_BOUNDS_LOWER, DEFAULT_COP_SCALE_BOUNDS_UPPER)
-
 
 @dataclass(frozen=True)
 class CopSample:
@@ -546,7 +517,9 @@ class CopFit:
     ) -> str | None:
         """Why this COP fit is not used; None when it is usable."""
         min_samples = (
-            settings.min_cop_samples if settings is not None else MIN_COP_SAMPLES
+            settings.min_cop_samples
+            if settings is not None
+            else DEFAULT_MIN_COP_SAMPLES
         )
         if self.sample_count < min_samples:
             return "too_few_samples"
@@ -611,7 +584,7 @@ def fit_cop(
     scales = [max(prior[0], 1.0), max(abs(prior[1]), 0.02), max(prior[2], 0.02)]
     prior_x = [prior[0] / scales[0], prior[1] / scales[1], prior[2] / scales[2]]
     ys = [s.cop / max(s.defrost_factor, 0.1) for s in samples]
-    ps = settings.prior_strength if settings is not None else PRIOR_STRENGTH
+    ps = settings.prior_strength if settings is not None else DEFAULT_PRIOR_STRENGTH
     if _supply_spread_beyond_outdoor(samples) < COP_MIN_SUPPLY_SPREAD_K:
         k = prior[2]
         rows = [[scales[0], s.outdoor_temp * scales[1]] for s in samples]
@@ -882,12 +855,6 @@ class DeltaTOffsetLearner:
 
 # --- Phase 3: emitter curve --------------------------------------------------
 
-MIN_EMITTER_SAMPLES = DEFAULT_MIN_EMITTER_SAMPLES
-EMITTER_EXPONENT_BOUNDS = (
-    DEFAULT_EMITTER_EXPONENT_BOUNDS_LOWER,
-    DEFAULT_EMITTER_EXPONENT_BOUNDS_UPPER,
-)
-
 
 @dataclass(frozen=True)
 class EmitterSample:
@@ -949,7 +916,7 @@ def fit_emitter(
     prior_x = [math.log(prior_nominal_kw), prior_exponent]
     rows = [[1.0, math.log(s.delta_t / nominal_delta_t)] for s in usable]
     ys = [math.log(s.heat_kw) for s in usable]
-    ps = settings.prior_strength if settings is not None else PRIOR_STRENGTH
+    ps = settings.prior_strength if settings is not None else DEFAULT_PRIOR_STRENGTH
     x = _ridge(rows, ys, prior_x, prior_strength=ps)
     if x is None:
         return None
@@ -969,9 +936,6 @@ def fit_emitter(
 
 # --- Phase 4: does a single thermal mass describe the building? --------------
 
-MIN_RESIDUAL_SAMPLES = DEFAULT_MIN_RESIDUAL_SAMPLES
-TWO_MASS_AUTOCORRELATION = DEFAULT_TWO_MASS_AUTOCORRELATION
-
 
 def residual_diagnosis(
     errors: list[float],
@@ -986,12 +950,14 @@ def residual_diagnosis(
     top of a heavy screed.
     """
     min_residual = (
-        settings.min_residual_samples if settings is not None else MIN_RESIDUAL_SAMPLES
+        settings.min_residual_samples
+        if settings is not None
+        else DEFAULT_MIN_RESIDUAL_SAMPLES
     )
     two_mass_threshold = (
         settings.two_mass_autocorrelation
         if settings is not None
-        else TWO_MASS_AUTOCORRELATION
+        else DEFAULT_TWO_MASS_AUTOCORRELATION
     )
     if len(errors) < min_residual:
         return {"residual_autocorrelation": None, "two_mass_suspected": None}

@@ -184,30 +184,22 @@ DEFAULT_CEILING_HEIGHT = 2.5  # meters
 # share of that heat a heat-recovery unit gives back. Leakage through the
 # building envelope comes on top, from the energy label (`INFILTRATION_ACH`):
 # nobody knows their house's air tightness, the label is a fair proxy.
-VENTILATION_TYPES: dict[str, dict[str, float | str]] = {
+VENTILATION_TYPES: dict[str, dict[str, float]] = {
     "natural": {
         "ach": 0.3,
         "recovery": 0.0,
-        "name_nl": "Natuurlijke ventilatie (roosters, ramen)",
-        "name_en": "Natural ventilation (grilles, windows)",
     },
     "mechanical_exhaust": {
         "ach": 0.4,
         "recovery": 0.0,
-        "name_nl": "Mechanische afzuiging",
-        "name_en": "Mechanical exhaust",
     },
     "balanced": {
         "ach": 0.4,
         "recovery": 0.0,
-        "name_nl": "Gebalanceerd (zonder WTW)",
-        "name_en": "Balanced (no heat recovery)",
     },
     "heat_recovery": {
         "ach": 0.4,
         "recovery": 0.8,
-        "name_nl": "Gebalanceerd met WTW",
-        "name_en": "Balanced with heat recovery",
     },
 }
 
