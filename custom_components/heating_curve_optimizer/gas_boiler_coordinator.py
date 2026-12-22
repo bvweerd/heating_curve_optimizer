@@ -53,12 +53,8 @@ from .coordinator_optimization import OptimizationCoordinator
 from .coordinator_weather import _update_failed
 from .gas_boiler_model import GasBoilerConfig, compare_heat_pump_and_gas
 from .heatpump_model import HeatPumpConfig
-from .helpers import (
-    gas_price_eur_per_m3,
-    get_sensor_value,
-    price_unit_scale,
-    usable_state,
-)
+from .helpers import get_sensor_value, usable_state
+from .price_forecast import gas_price_eur_per_m3, price_unit_scale
 
 _LOGGER = logging.getLogger(__name__)
 

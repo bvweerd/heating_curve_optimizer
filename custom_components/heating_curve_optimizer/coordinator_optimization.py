@@ -189,7 +189,6 @@ from .helpers import (
     EnergyCounterRate,
     calculate_defrost_factor,
     delta_t_correction_k,
-    extract_price_forecast_with_timestamps,
     get_sensor_value,
     heat_is_measured,
     measured_heat_kw,
@@ -210,6 +209,7 @@ from .mass_model import (
     measured_cop_ratio,
 )
 from .mass_model import STORAGE_VERSION as MASS_STORAGE_VERSION
+from .price_forecast import extract_price_forecast_with_timestamps
 from .realtime_controller import RealtimeController, create_realtime_controller
 from .thermal_optimizer import (
     ThermalOptimizationResult,
