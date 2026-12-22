@@ -30,11 +30,11 @@ from custom_components.heating_curve_optimizer.gas_boiler_coordinator import (
     GasBoilerCoordinator,
 )
 from custom_components.heating_curve_optimizer.helpers import (
-    _solar_position,
     read_energy_kwh,
     read_flow_l_per_min,
     read_power_kw,
 )
+from custom_components.heating_curve_optimizer.solar import _solar_position
 
 from .conftest import (
     INDOOR_SENSOR,

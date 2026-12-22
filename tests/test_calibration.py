@@ -9,7 +9,6 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from custom_components.heating_curve_optimizer.calibration import (
-    MIN_SAMPLES_TO_APPLY,
     RESULT_EXCLUDED_DHW,
     CopFit,
     CopSample,
@@ -24,6 +23,7 @@ from custom_components.heating_curve_optimizer.calibration import (
     fit_passes_quality_gates,
     residual_diagnosis,
 )
+from custom_components.heating_curve_optimizer.const import DEFAULT_MIN_SAMPLES_TO_APPLY
 
 PRIOR = Prior(
     ua_w_per_k=400.0, thermal_mass_kwh_per_k=12.0, internal_gain_kw=0.45, area_m2=150
@@ -136,7 +136,9 @@ def test_without_gas_the_scale_is_absorbed_but_time_constant_holds() -> None:
 
 
 def test_quality_gates() -> None:
-    good = fit_building(_samples(ua=400.0, mass=12.0, n=MIN_SAMPLES_TO_APPLY), PRIOR)
+    good = fit_building(
+        _samples(ua=400.0, mass=12.0, n=DEFAULT_MIN_SAMPLES_TO_APPLY), PRIOR
+    )
     assert fit_passes_quality_gates(good)
     too_few = fit_building(_samples(ua=400.0, mass=12.0, n=10), PRIOR)
     assert not fit_passes_quality_gates(too_few)

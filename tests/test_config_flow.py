@@ -8,7 +8,7 @@ from homeassistant import config_entries
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 
-from custom_components.heating_curve_optimizer.config_flow import (
+from custom_components.heating_curve_optimizer.config_schemas import (
     flatten_main_input,
     validate_main_config,
     validate_zone_input,
@@ -332,7 +332,7 @@ async def test_pv_import_takes_over_battery_controller_name(
 
 
 def test_gas_boiler_input_keeps_heating_sensor_and_output():
-    from custom_components.heating_curve_optimizer.config_flow import (
+    from custom_components.heating_curve_optimizer.config_schemas import (
         normalize_gas_boiler_input,
     )
 

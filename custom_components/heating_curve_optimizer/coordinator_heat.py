@@ -51,12 +51,8 @@ from .coordinator_weather import (
     _update_failed,
     weather_now,
 )
-from .helpers import (
-    INDOOR_TEMPERATURE_RANGE,
-    calculate_pv_forecast,
-    calculate_window_solar_gain,
-    read_temperature_c,
-)
+from .helpers import INDOOR_TEMPERATURE_RANGE, read_temperature_c
+from .solar import calculate_pv_forecast, calculate_window_solar_gain
 
 _LOGGER = logging.getLogger(__name__)
 

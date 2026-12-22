@@ -530,12 +530,13 @@ async def test_held_back_switch_is_made_when_the_hold_ends(hass: HomeAssistant):
 def test_heat_pump_advised_is_the_counterpart_of_the_gas_advice(data, expected):
     """Heat needed now and gas not advised: the heat pump makes it."""
     from custom_components.heating_curve_optimizer.binary_sensor import (
-        HeatPumpAdvisedBinarySensor,
+        HEAT_PUMP_ADVISED,
+        HcoBinarySensor,
     )
 
     coordinator = MagicMock()
     coordinator.data = {"available": True, **data}
-    sensor = HeatPumpAdvisedBinarySensor(coordinator, "entry", MagicMock())
+    sensor = HcoBinarySensor(coordinator, "entry", MagicMock(), HEAT_PUMP_ADVISED)
     assert sensor.is_on is expected
     assert sensor.extra_state_attributes["gas_boiler_advised"] == data.get(
         "prefer_gas_boiler"

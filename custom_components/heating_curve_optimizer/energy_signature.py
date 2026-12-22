@@ -32,6 +32,8 @@ from dataclasses import asdict, dataclass, field
 from datetime import date, datetime
 from typing import Any
 
+from .linear_solver import solve_linear
+
 STORAGE_VERSION = 1
 
 MIN_COVERAGE_HOURS = 22.0
@@ -224,22 +226,6 @@ class EnergySignature:
         return state
 
 
-def _solve(matrix: list[list[float]], vector: list[float]) -> list[float] | None:
-    """Solve a small linear system by Gaussian elimination with pivoting."""
-    n = len(vector)
-    a = [row[:] + [vector[i]] for i, row in enumerate(matrix)]
-    for col in range(n):
-        pivot = max(range(col, n), key=lambda r: abs(a[r][col]))
-        if abs(a[pivot][col]) < 1e-12:
-            return None
-        a[col], a[pivot] = a[pivot], a[col]
-        for r in range(n):
-            if r != col:
-                factor = a[r][col] / a[col][col]
-                a[r] = [x - factor * y for x, y in zip(a[r], a[col], strict=True)]
-    return [a[i][n] / a[i][i] for i in range(n)]
-
-
 def fit_signature(days: list[DaySample], prior: SignaturePrior) -> SignatureFit | None:
     """Fit UA, internal gains and solar factor to the daily balances, pulled
     towards the prior. None without days."""
@@ -273,7 +259,7 @@ def fit_signature(days: list[DaySample], prior: SignaturePrior) -> SignatureFit 
         + prior_theta[i] / prior_sd[i] ** 2
         for i in range(3)
     ]
-    theta = _solve(matrix, vector)
+    theta = solve_linear(matrix, vector)
     if theta is None:
         return None
     ua_kw, internal_kw, solar = theta

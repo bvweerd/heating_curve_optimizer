@@ -10,7 +10,7 @@ repos:
       - id: codespell
         args:
           - --ignore-words-list=hass,alot,datas,dof,dur,farenheit,hist,iff,ines,ist,lightsensor,mut,nd,pres,referer,ser,serie,te,technik,thirdparty,ue,uint,visability,wan,wanna,withing
-          # translations/nl.json and the Dutch README section are not English.
+          # translations/nl.json is Dutch.
           - --skip=./.*,*.csv,*.json,*.nl.md
           - --quiet-level=2
         exclude_types: [csv, json]

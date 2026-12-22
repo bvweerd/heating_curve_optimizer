@@ -9,21 +9,25 @@ from homeassistant.util import dt as dt_util
 
 from custom_components.heating_curve_optimizer.helpers import (
     UNAVAILABLE_STATES,
-    _entry_start,
-    _interval_minutes,
-    _normalize_price_value,
     calculate_defrost_factor,
-    calculate_pv_forecast,
     calculate_supply_temperature,
-    calculate_window_solar_gain,
-    extract_price_forecast_with_timestamps,
     get_sensor_value,
     offset_ramp,
-    price_unit_scale,
     read_power_kw,
     resample_to_steps,
     schedule_is_on,
     state_has_value,
+)
+from custom_components.heating_curve_optimizer.price_forecast import (
+    _entry_start,
+    _interval_minutes,
+    _normalize_price_value,
+    extract_price_forecast_with_timestamps,
+    price_unit_scale,
+)
+from custom_components.heating_curve_optimizer.solar import (
+    calculate_pv_forecast,
+    calculate_window_solar_gain,
 )
 
 

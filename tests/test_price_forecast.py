@@ -8,7 +8,7 @@ import pytest
 from homeassistant.core import State
 from homeassistant.util import dt as dt_util
 
-from custom_components.heating_curve_optimizer.helpers import (
+from custom_components.heating_curve_optimizer.price_forecast import (
     extract_price_forecast_with_timestamps,
     price_unit_scale,
 )
