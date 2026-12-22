@@ -16,6 +16,7 @@ from homeassistant.core import HomeAssistant, ServiceCall, callback
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import issue_registry as ir
+from homeassistant.helpers import storage
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.start import async_at_started
 
@@ -47,6 +48,14 @@ else:
     import voluptuous as vol
 
 _LOGGER = logging.getLogger(__name__)
+
+# Stores of one zone, named <domain>_<zone id>_<name>.
+LEARNED_DATA_STORES = (
+    "thermal_calibration",
+    "mass_model",
+    "gas_output",
+    "energy_signature",
+)
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
@@ -490,6 +499,18 @@ def _async_delete_issues(hass: HomeAssistant, entry: ConfigEntry) -> None:
             continue
         if entry.entry_id in issue_id or not others:
             ir.async_delete_issue(hass, DOMAIN, issue_id)
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Delete what the zones of a removed entry have learned."""
+    zone_ids = [entry.entry_id] + [
+        f"{entry.entry_id}_{subentry_id}" for subentry_id, _ in _zone_subentries(entry)
+    ]
+    for zone_id in zone_ids:
+        for name in LEARNED_DATA_STORES:
+            await storage.Store[dict[str, Any]](
+                hass, 1, f"{DOMAIN}_{zone_id}_{name}"
+            ).async_remove()
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:

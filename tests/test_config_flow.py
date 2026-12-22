@@ -20,7 +20,7 @@ from custom_components.heating_curve_optimizer.const import (
     ZONE_SUBENTRY_TYPE,
 )
 
-from .conftest import PRICE_SENSOR, make_entry, zone_data
+from .conftest import PRICE_SENSOR, make_entry, setup_entry, zone_data
 
 API_CHECK = "custom_components.heating_curve_optimizer.config_flow._test_api_connection"
 
@@ -353,3 +353,57 @@ def test_gas_boiler_input_keeps_heating_sensor_and_output():
     )
     assert data["gas_boiler_heating_sensor"] == "binary_sensor.cv_heating"
     assert data["gas_boiler_heat_output_kw"] == 5.5
+
+
+async def _submit_zone(hass, entry, target: float, subentry_id: str | None = None):
+    context = {"source": "user"}
+    if subentry_id is not None:
+        context = {"source": "reconfigure", "subentry_id": subentry_id}
+    result = await hass.config_entries.subentries.async_init(
+        (entry.entry_id, "heating_zone"), context=context
+    )
+    schema = result["data_schema"].schema
+    shown = {str(k): (k.description or {}).get("suggested_value") for k in schema}
+    user_input = {k: v for k, v in shown.items() if v is not None}
+    user_input |= {"name": "Zone", "area_m2": 150.0, "target_indoor_temp": target}
+    await hass.config_entries.subentries.async_configure(
+        result["flow_id"], user_input=user_input
+    )
+    await hass.async_block_till_done()
+    return shown
+
+
+def _target_in_use(entry) -> float:
+    config = entry.runtime_data.heat_coordinator.effective_config()
+    return config["target_indoor_temp"]
+
+
+async def test_zone_form_and_target_entity_do_not_contradict(
+    hass, mock_open_meteo, price_state
+):
+    """The form shows the target set by the entity, and saving it wins."""
+    entry = make_entry(options={"target_indoor_temp": 21.5})
+    await setup_entry(hass, entry)
+    assert _target_in_use(entry) == 21.5
+    shown = await _submit_zone(hass, entry, 19.0, next(iter(entry.subentries)))
+    assert shown["target_indoor_temp"] == 21.5
+    assert _target_in_use(entry) == 19.0
+
+
+async def test_a_new_first_zone_does_not_inherit_an_old_target(
+    hass, mock_open_meteo, price_state
+):
+    """The target entity of a deleted zone leaves its value in the options."""
+    entry = make_entry(zones=0, options={"target_indoor_temp": 16.0})
+    await setup_entry(hass, entry)
+    await _submit_zone(hass, entry, 20.5)
+    assert _target_in_use(entry) == 20.5
+
+
+async def test_a_second_zone_leaves_the_first_target_alone(
+    hass, mock_open_meteo, price_state
+):
+    entry = make_entry(options={"target_indoor_temp": 21.5})
+    await setup_entry(hass, entry)
+    await _submit_zone(hass, entry, 18.0)
+    assert _target_in_use(entry) == 21.5
