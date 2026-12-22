@@ -2,4 +2,4 @@
 
 mkdocs>=1.5.3
 mkdocs-material>=9.8.2
-pymdown-extensions>=13.1.2
+pymdown-extensions>=14.0
