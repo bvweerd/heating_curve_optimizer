@@ -5,6 +5,8 @@ All settings are made in the UI. Main settings can be changed later through
 through their own **Reconfigure** menu. Changing a main setting reloads the
 integration; changing the target temperature or comfort band through the
 number/climate entities re-runs the optimizer immediately without a reload.
+Settings with a clear unit conversion accept other units: power in W or kW,
+temperatures in °C, °F or K, prices per kWh or MWh.
 
 ## Main entry
 
@@ -19,13 +21,13 @@ number/climate entities re-runs the optimizer immediately without a reload.
 
 | Setting | Used for |
 |---|---|
-| Heat pump electrical power | Thermal power and energy sensors; calibration; the gas-boiler comparison. W or kW (unit attribute required). |
+| Heat pump electrical power | Thermal power and energy sensors; calibration; the gas-boiler comparison. The sensor needs a W or kW unit. |
 | Heat pump thermal power | Heat meter or output reported by the heat pump (W/kW). Calibration without relying on the COP model, and learning the COP curve. |
 | Tap water heating active | Binary sensor, on while the heat pump heats tap water; those periods are left out of calibration. Empty: no tap water operation. |
 | Measured supply temperature | COP of the actual operating point (thermal power sensor, calibration). Without it the planned supply temperature is used. |
 | Measured return temperature | Supply minus return is the real water spread, used for the mean water temperature in the emitter calibration. Without it a 5 K spread is assumed. |
 | Heat meter (energy) | Cumulative thermal energy in kWh (Wh/MWh converted), e.g. the heat pump's own heat counter. Delivered heat = its increase over the last 10 minutes. The best heat source after a thermal power sensor; used for calibration, the COP curve and the *Thermal power* sensor. |
-| Local outdoor temperature | Optional, in °C. Replaces the weather service for the current outdoor temperature. The difference with the weather service corrects the forecast, fading out over 6 hours (at most 5 K). Falls back to the weather service when unavailable; read at each weather update (30 min). |
+| Local outdoor temperature | Replaces the weather service for the current outdoor temperature. The difference with the weather service corrects the forecast, fading out over 6 hours (at most 5 K). Falls back to the weather service when unavailable; read at each weather update (30 min). |
 | Water flow | L/min, L/h or m³/h. With supply and return temperature it measures the delivered heat: flow × spread × 4.16 kJ/(L·K), counted only while the heat pump draws more than its standby power. A sensor offset between supply and return is learned or set (see [Calibration](calibration.md#supply-return-sensor-offset)). Used like a heat meter (calibration, COP curve, *Thermal power* sensor); a thermal power sensor takes precedence. |
 | Grid import / export power | Enables the real-time PV-surplus layer. W or kW; a sensor without unit is read as W. |
 | Home battery power | One sensor per battery, positive while charging (the Battery Controller convention; the setup wizard offers its batteries). Discharge counts as grid import for the PV-surplus layer. |
@@ -37,7 +39,7 @@ COP model:
 ```
 COP = (base_cop + outdoor_coefficient × T_outdoor − k_factor × (T_supply − 35)) × compensation
 COP ≤ (T_supply + 273.15) / (T_supply − T_outdoor)          (Carnot limit)
-COP × defrost factor (0.6 … 1.0, between −10 °C and +6 °C at high humidity)
+COP × defrost factor (between −10 °C and +6 °C; 0.75 at 0 °C and high humidity)
 ```
 
 | Setting | Default | Typical |
@@ -47,7 +49,7 @@ COP × defrost factor (0.6 … 1.0, between −10 °C and +6 °C at high humidit
 | Outdoor temperature coefficient | 0.08 | COP gain per °C outdoor temperature. 0.05–0.10. |
 | Compensation factor | 1.0 | Scales the model to your measured seasonal COP. |
 | Maximum thermal power | empty | Rated heating capacity in kW at 7 °C outdoor (A7/W35); the model lowers it 2 % per K in colder air. Empty: 1.3 × the building's heat loss at the design outdoor temperature (holding there). |
-| Switching | Own thermostat | *Own thermostat*: the heat pump switches on its own room thermostat around the target (modelled as holding target + 0.15 °C); the plan only sets the offset. *Follows the plan*: an automation switches the heat pump with the *Plan active* binary sensor, and the plan decides when it runs. |
+| Switching | Own thermostat | *Own thermostat*: the heat pump switches on its own room thermostat around the target (modelled as holding target + 0.15 °C); the plan only sets the offset. *Follows the plan*: an automation switches the heat pump with the *Planned heat demand* binary sensor, and the plan decides when it runs. |
 | Minimum run time / pause | 60 / 60 min | Only with *Follows the plan*: every run and every pause lasts at least this long, to spare the compressor. |
 
 ### Heating curve
@@ -69,6 +71,8 @@ offset of −4 … +4 °C on top of it.
 |---|---|---|
 | Planning horizon | 24 h | Rounded up to whole price periods and limited by the available price forecast (day-ahead prices usually reach 12–36 h ahead). |
 
+The *Expert* sections are described in [Expert settings](expert-settings.md).
+
 ## Heating zone
 
 | Setting | Default | Notes |
@@ -84,18 +88,18 @@ offset of −4 … +4 °C on top of it.
 | Mass-air coupling | empty | Only with *Mass + air*. Empty: learned from the history after a few days (until then 55 W/K per m² floor). |
 | Internal heat gains | 3 W/m² | People, appliances, lighting. |
 | Window area south/east/west | 0 | m² glass; solar gain uses sun position and direct/diffuse irradiance. |
-| Glazing U-value | 1.2 | Determines the solar heat gain coefficient. |
+| Glazing U-value | 1.2 | Plain double about 2.8, coated double (HR++) 1.2, triple 0.8. Determines the solar heat gain coefficient, unless you fill in the *Window SHGC override*. |
 | Target temperature, comfort band below/above | 20 °C, 0.3, 0.5 | The optimizer keeps the indoor temperature between target − below and target + above. Deviations are penalised quadratically (50 €/K²/h). |
-| Indoor temperature sensor | — | Strongly recommended. Without it the optimizer assumes the room is at its target temperature and calibration is disabled. An unavailable sensor raises a repair issue. |
+| Indoor temperature sensor | — | Strongly recommended. Without it the optimizer assumes the room is at its target temperature and calibration is disabled. A sensor that is unavailable, outside 0–50 °C, or silent for 12 hours raises a repair issue and counts as missing. |
 | Window and door contacts | — | Optional binary sensors; periods with an open window are left out of calibration and of the mass model's learning. Brief openings are tolerated (up to 10 minutes per calibration window; a contact counts as open after 5 minutes), so door contacts can stay in the list. Also usable for other heat the model does not see, such as a fireplace or wood stove that is burning. |
 | Home schedule | — | Optional [schedule helper](https://www.home-assistant.io/integrations/schedule/), on while someone is home. See [Away periods](#away-periods). |
 | Away setback | 2 °C | How far the bottom of the comfort band drops while the home schedule is off. |
 | Calibration | Observe | Off / Observe / Apply, see [Calibration](calibration.md). |
 | Own heating curve (warm/cold end) | empty | Only for a separate heating circuit with its own curve. Fill both or neither. |
 
-The first zone is the primary zone; its setpoints are exposed as number and
-climate entities. Additional zones each get their own device with offset,
-supply temperature, planned indoor temperature, savings and heat demand.
+The first zone is the primary zone; its setpoints are also number and climate
+entities. Saving the zone form replaces the values set there. Additional zones
+get their own device with [fewer entities](entities.md#additional-zones).
 
 ### Away periods
 
@@ -106,14 +110,10 @@ reads the whole weekly schedule, it knows when you come back and reheats in
 the cheapest hours before the schedule switches on, instead of heating hard
 at whatever price the moment you return.
 
-Lowering the target with an automation when you leave does not do this:
-the optimizer then only learns about the return when the target goes back
-up, with the room already below the band.
-
-In a heavy, well-insulated house the room cools slowly, so an away period
-mostly gives the optimizer freedom to skip expensive hours; the energy
-saved by the lower temperature itself is small. If the schedule cannot be
-read, a repair issue appears and the full band applies all the time.
+An automation that lowers the target when you leave does not do this: the
+optimizer then only learns about your return when the room is already below
+the band. If the schedule cannot be read, a repair issue appears and the full
+band applies all the time.
 
 !!! note "Several zones on one heat pump"
     Each zone is optimized independently, as its own heating circuit. The
@@ -127,7 +127,7 @@ Controller has PV arrays, you can import one.
 
 ## Gas boiler (hybrid)
 
-Gas price sensor (EUR/m³), boiler efficiency (default 0.90), calorific
+Gas price sensor (per m³; per kWh or MWh is converted), boiler efficiency (default 0.90), calorific
 value (default 9.77 kWh/m³, Dutch upper heating value), an optional **gas
 meter** (m³ or kWh, used to calibrate the heat pump's COP level, see
 [Calibration](calibration.md)) and **Gas as comfort
@@ -135,11 +135,9 @@ backup** (default on): recommend the boiler whenever the heat pump cannot
 restore the comfort band within 3 hours, even if gas is more expensive.
 Switch it off to use gas only when it is also cheaper.
 
-**Gas boiler heat in the building model.** Heat from the boiler goes into
-the building model (thermal mass, heat buffer, learned heat loss), which
-otherwise sees a gas run as the house warming up on its own: the buffer
-goes negative right after heating on gas and the learned heat loss comes
-out low. The integration uses the best source you have:
+**Gas boiler heat in the building model.** The model must know the boiler's
+heat; otherwise a gas run looks like the house warming up on its own, and the
+learned heat loss comes out too low. The best source you have is used:
 
 | You have | Boiler heat |
 |---|---|
@@ -151,7 +149,7 @@ out low. The integration uses the best source you have:
 *Boiler heats the house* is a binary sensor, switch or climate entity
 (heating while its `hvac_action` is `heating`). It must not be on for tap
 water: a gas meter cannot tell heating from tap water, so the signal and
-the main entry's **DHW active** sensor make that split. While DHW is
+the main entry's **Tap water heating active** sensor make that split. While DHW is
 active the boiler counts as not heating the house (a combi boiler gives
 tap water priority), and meter steps with tap water are not learned from.
 Examples:
@@ -161,8 +159,6 @@ Examples:
 - A smart thermostat that drives the boiler: its climate entity.
 - A boiler switched by a relay: that switch.
 
-The learned output, its source and the hours behind it are attributes of
-the calibration sensor (`gas_boiler_output_kw`, `gas_boiler_heat_source`,
-`gas_boiler_output_learned_hours`). See
-[How it works](algorithm.md#hybrid-gas-boiler) for when the boiler is
-recommended.
+The *Calibration* sensor shows the learned output (`gas_boiler_output_kw`,
+`gas_boiler_heat_source`, `gas_boiler_output_learned_hours`). See
+[How it works](algorithm.md#hybrid-gas-boiler) for when the boiler is advised.

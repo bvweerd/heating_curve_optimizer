@@ -17,31 +17,22 @@ keep the indoor temperature inside the comfort band you choose.
 
 📖 **Documentation:** <https://bvweerd.github.io/heating_curve_optimizer/>
 
-## How it works
-
-- Weather forecast (temperature, humidity, direct/diffuse radiation) from
-  [open-meteo.com](https://open-meteo.com), no account needed.
-- Your electricity price forecast (Nord Pool, ENTSO-E, Dynamic Energy
-  Contract Calculator, …), 15- or 60-minute prices.
-- A physical model of the house (heat loss, thermal mass, solar and
-  internal gains, emitters) and of the heat pump (COP depending on outdoor
-  and supply temperature, defrost losses, Carnot limit).
-- Dynamic programming over the indoor temperature finds the cheapest
-  offset sequence (−4 … +4 °C) that stays within the comfort band.
-- Heat loss and thermal mass are calibrated automatically from measured
-  indoor temperature and heat pump power.
-
-Optional: PV arrays (PV-covered electricity valued at the feed-in price),
-a real-time PV-surplus layer, a hybrid gas boiler (gas when the plan needs
-heat now and gas is cheaper, and as comfort backup), and several
-heating zones.
+- Uses the weather forecast from [open-meteo.com](https://open-meteo.com) (no
+  account needed) and the price forecast of your own sensor (Nord Pool,
+  ENTSO-E, Dynamic Energy Contract Calculator, …), per 15 or 60 minutes.
+- Models the house (heat loss, thermal mass, sun, emitters) and the heat pump
+  (COP, defrost, capacity), and finds the cheapest offset sequence
+  (−4 … +4 °C) that stays within the comfort band.
+- Learns the real heat loss, COP and emitters from your measurements.
+- Optional: PV arrays, a real-time PV-surplus layer, advice for a hybrid gas
+  boiler, several heating zones.
 
 <!-- ha-marketplace:exclude-start -->
 ## Installation
 
 *Settings → Marketplace → Add from link* (Home Assistant 2026.11+) → enter
 `https://github.com/bvweerd/heating_curve_optimizer` and install
-**Heating Curve Optimizer**. On 2026.10 and older: HACS → Integrations → ⋮ →
+**Heating Curve Optimizer**. On 2025.4 to 2026.10: HACS → Integrations → ⋮ →
 *Custom repositories* → add this repository as *Integration*, install,
 restart.
 
@@ -54,45 +45,13 @@ restart.
    its heating curve.
 2. On the integration page, **Add heating zone**: floor area, energy label,
    construction, emitters, windows, setpoint and indoor temperature sensor.
-
-Requires Home Assistant 2025.4 or newer.
-
-## Using the result
-
-| Entity | Use |
-|---|---|
-| `sensor.heating_curve_optimizer_heating_curve_offset` | Offset to apply now; full plan in the `offsets` attribute. |
-| `sensor.heating_curve_optimizer_optimized_supply_temperature` | Planned supply temperature. |
-| `sensor.heating_curve_optimizer_planned_indoor_temperature` | Predicted indoor temperature trajectory. |
-| `sensor.heating_curve_optimizer_cost_savings_forecast` | Expected savings vs. the plain curve. |
-
-Example automation:
-
-```yaml
-automation:
-  - alias: Apply heating curve offset
-    trigger:
-      - platform: state
-        entity_id: sensor.heating_curve_optimizer_heating_curve_offset
-    condition: "{{ trigger.to_state.state not in ['unknown', 'unavailable'] }}"
-    action:
-      - service: number.set_value
-        target:
-          entity_id: number.my_heat_pump_heating_curve_offset
-        data:
-          value: "{{ trigger.to_state.state | int }}"
-```
-
-See the [documentation](https://bvweerd.github.io/heating_curve_optimizer/)
-for all settings, entities, the model and troubleshooting.
+3. Apply `sensor.heating_curve_optimizer_planned_offset` to your heat pump;
+   the [quick start](https://bvweerd.github.io/heating_curve_optimizer/quick-start/)
+   has an example automation.
 
 ## Development
 
-```bash
-pip install -r requirements.txt pre-commit mypy
-pre-commit run --all-files   # includes mypy
-pytest
-```
+See [docs/development.md](docs/development.md).
 
 ## License
 

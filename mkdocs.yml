@@ -5,7 +5,7 @@ site_url: https://bvweerd.github.io/heating_curve_optimizer/
 
 repo_name: bvweerd/heating_curve_optimizer
 repo_url: https://github.com/bvweerd/heating_curve_optimizer
-edit_uri: edit/main/docs/
+edit_uri: edit/dev/docs/
 
 theme:
   name: material
