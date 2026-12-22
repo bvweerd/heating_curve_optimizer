@@ -10,8 +10,8 @@ Read instead of repeating here: [module layout](docs/development.md),
 [model, optimizer, gas policy](docs/algorithm.md),
 [calibration](docs/calibration.md), [entities](docs/entities.md).
 Keep `docs/` in sync with behaviour changes (built with `--strict`).
-There are no deployments to stay compatible with yet: remove obsolete code
-instead of keeping legacy paths.
+Released versions are in use: entity and unique IDs, config entries and stored
+data keep working or get a migration with a test. Obsolete internal code can go.
 
 ## Checks before pushing
 
