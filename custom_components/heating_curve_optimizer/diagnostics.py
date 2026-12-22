@@ -167,7 +167,7 @@ def _serialize_mapping(data: Mapping[str, Any] | None) -> dict[str, Any]:
     if not data:
         return {}
 
-    return {key: value for key, value in data.items()}
+    return dict(data)
 
 
 def _serialize_calibration(optimization_coordinator: Any) -> dict[str, Any] | None:

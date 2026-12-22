@@ -36,8 +36,13 @@ jobs:
           python-version: "3.14"
           cache: pip
 
+      # pip picks the newest release of packages Home Assistant pins only in its
+      # own constraints file (habluetooth 10 broke every test that way), so the
+      # second pass brings them back to what this Home Assistant ships with.
       - name: Install dependencies
-        run: pip install pre-commit mypy -r requirements.txt
+        run: |
+          pip install -r requirements.txt pre-commit mypy
+          pip install -r requirements.txt -c "$(python -c 'import homeassistant, pathlib; print(pathlib.Path(homeassistant.__file__).parent / "package_constraints.txt")')"
 
       - name: Cache pre-commit hooks
         uses: actions/cache@v6
@@ -69,8 +74,11 @@ jobs:
           python-version: ${{ matrix.python-version }}
           cache: pip
 
+      # Constraints pass: see the lint job.
       - name: Install dependencies
-        run: pip install -r requirements.txt
+        run: |
+          pip install -r requirements.txt
+          pip install -r requirements.txt -c "$(python -c 'import homeassistant, pathlib; print(pathlib.Path(homeassistant.__file__).parent / "package_constraints.txt")')"
 
       # Which Home Assistant a green run actually proves compatibility with is
       # otherwise invisible, since the dependency is unpinned by design.
@@ -140,7 +148,7 @@ jobs:
           PY
 
       - name: Upload coverage
-        uses: codecov/codecov-action@v7
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           files: ./coverage.xml
           fail_ci_if_error: false
@@ -151,7 +159,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: hacs/action@main
+      - uses: hacs/action@1ebf01c408f29afcb6406bd431bc98fd8cbb15aa # main 2026-06-08
         with:
           category: integration
 
@@ -161,4 +169,4 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: home-assistant/actions/hassfest@master
+      - uses: home-assistant/actions/hassfest@9e9565e68f5a70d874202871f4c4064d23814235 # master 2026-11-23
