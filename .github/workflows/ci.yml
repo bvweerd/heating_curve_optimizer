@@ -99,8 +99,13 @@ jobs:
       # thread's stack after 90 s without needing the GIL, and the
       # thread-based timeout then ends the process. -v prints each test name
       # before it runs, so the last line names the culprit.
+      # On Python 3.13 coverage defaults to its C tracer, whose data lock
+      # deadlocked now and then in the middle of a test. The sys.monitoring
+      # core (the default from 3.14) does not, and is five times faster.
       - name: Run pytest
         timeout-minutes: 15
+        env:
+          COVERAGE_CORE: sysmon
         run: >-
           pytest --cov=custom_components --cov-report=xml -v
           --timeout=120 --timeout_method=thread
