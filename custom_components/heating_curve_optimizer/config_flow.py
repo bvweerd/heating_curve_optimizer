@@ -131,7 +131,8 @@ class HeatingCurveOptimizerConfigFlow(ConfigFlow, domain=DOMAIN):
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         """Show the main form (after offering companion-integration prefill)."""
-        await self.async_set_unique_id(DOMAIN)
+        # A form left open in a closed browser tab must not block a new attempt.
+        await self.async_set_unique_id(DOMAIN, raise_on_progress=False)
         self._abort_if_unique_id_configured()
 
         if user_input is None and not self._detected:

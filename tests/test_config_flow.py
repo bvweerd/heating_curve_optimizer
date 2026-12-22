@@ -407,3 +407,12 @@ async def test_a_second_zone_leaves_the_first_target_alone(
     await setup_entry(hass, entry)
     await _submit_zone(hass, entry, 18.0)
     assert _target_in_use(entry) == 21.5
+
+
+async def test_abandoned_setup_does_not_block_a_new_one(hass: HomeAssistant) -> None:
+    """Closing the browser tab leaves a flow behind; setup must still open."""
+    for _ in range(2):
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": "user"}
+        )
+        assert result["type"] == "form"

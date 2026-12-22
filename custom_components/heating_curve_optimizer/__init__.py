@@ -9,7 +9,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, ServiceCall, callback
@@ -171,7 +171,7 @@ def _child_device(
         info["via_device_id"] = parent_device_id
     else:
         info["via_device"] = (DOMAIN, entry.entry_id)
-    return cast(DeviceInfo, info)
+    return DeviceInfo(**info)
 
 
 def _schedule_first_refresh(
@@ -300,15 +300,18 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await weather_coordinator.async_refresh()
 
     sw_version = _MANIFEST.get("version", "unknown")
-    device = DeviceInfo(
-        identifiers={(DOMAIN, entry.entry_id)},
-        name="Heating Curve Optimizer",
-        manufacturer="Heating Curve Optimizer",
-        model="Heat pump optimizer",
-        sw_version=sw_version,
-    )
+    device_fields: dict[str, Any] = {
+        "identifiers": {(DOMAIN, entry.entry_id)},
+        "name": "Heating Curve Optimizer",
+        "manufacturer": "Heating Curve Optimizer",
+        "model": "Heat pump optimizer",
+        "sw_version": sw_version,
+    }
+    device = DeviceInfo(**device_fields)
     dev_reg = dr.async_get(hass)
-    parent = dev_reg.async_get_or_create(config_entry_id=entry.entry_id, **device)
+    parent = dev_reg.async_get_or_create(
+        config_entry_id=entry.entry_id, **device_fields
+    )
 
     zone_subentries = _zone_subentries(entry)
     heat_coordinator: HeatCalculationCoordinator | None = None
