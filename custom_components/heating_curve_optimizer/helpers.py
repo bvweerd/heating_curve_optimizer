@@ -5,12 +5,15 @@ from __future__ import annotations
 import logging
 import math
 from collections import deque
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from datetime import datetime, time, timedelta
+from itertools import pairwise
 from typing import Any
 
+from homeassistant.const import UnitOfTemperature
 from homeassistant.core import State
 from homeassistant.util import dt as dt_util
+from homeassistant.util.unit_conversion import TemperatureConverter
 
 from .const import (
     CONF_DELTA_T_CORRECTION,
@@ -44,89 +47,33 @@ def usable_state(hass: Any, entity_id: str | None) -> State | None:
     return state if state_has_value(state) else None
 
 
-def _coerce_time_base(value: Any) -> int | None:
-    """Return a positive integer time-base in minutes if possible."""
-
-    try:
-        base = float(value)
-    except (TypeError, ValueError):
-        return None
-    if math.isnan(base) or base <= 0:
-        return None
-    return round(base)
-
-
-def _normalize_price_value(value: Any) -> float | None:
-    """Normalize a raw price value to a float if possible."""
-    if isinstance(value, dict):
-        value = value.get("value") or value.get("price")
-
+def _finite(value: Any) -> float | None:
+    """`value` as a finite float, or None (also for NaN and infinity)."""
     try:
         result = float(value)
     except (TypeError, ValueError):
         return None
-    if not math.isfinite(result):
-        return None
-    return result
+    return result if math.isfinite(result) else None
 
 
-def _detect_interval_from_entries(entries: Any) -> int:
-    """Detect the interval in minutes from a list of price entries with timestamps.
-
-    Returns 60 (hourly) if interval cannot be determined.
-    """
-    if not isinstance(entries, (list, tuple)) or len(entries) < 2:
-        return 60
-
-    timestamps = []
-    for entry in entries[:3]:  # Check first 3 entries
-        if isinstance(entry, dict):
-            start = entry.get("start") or entry.get("from") or entry.get("time")
-            if isinstance(start, str):
-                start_dt = dt_util.parse_datetime(start)
-                if start_dt is not None:
-                    timestamps.append(dt_util.as_utc(start_dt))
-            elif isinstance(start, datetime):
-                timestamps.append(dt_util.as_utc(start))
-
-    if len(timestamps) >= 2:
-        delta = timestamps[1] - timestamps[0]
-        minutes = int(delta.total_seconds() / 60)
-        if minutes in (15, 30, 60):
-            return minutes
-
-    return 60
-
-
-def _first_entry_has_timestamp(entries: Any) -> bool:
-    """Return True when the first entry is a dict carrying a start timestamp."""
-    if not isinstance(entries, (list, tuple)) or not entries:
-        return False
-    first = entries[0]
-    return isinstance(first, dict) and bool(
-        first.get("start") or first.get("from") or first.get("time")
-    )
-
-
-def _skip_index_since_local_midnight(now_local: datetime, interval_minutes: int) -> int:
-    """Return the number of fully elapsed price periods since local midnight.
-
-    Uses true elapsed time (now - midnight) rather than wall-clock
-    hour*60+minute: daily price arrays (raw_today/today) contain one entry per
-    period since midnight, so on DST transition days (23- or 25-hour days)
-    wall-clock arithmetic points at the wrong entry.
-    """
-    midnight = now_local.replace(hour=0, minute=0, second=0, microsecond=0)
-    # Subtract via POSIX timestamps: naive subtraction of two datetimes that
-    # share the same tzinfo ignores UTC-offset changes, which is exactly the
-    # DST case this helper needs to handle.
-    elapsed_min = (now_local.timestamp() - midnight.timestamp()) / 60
-    return int(elapsed_min // interval_minutes)
+def _normalize_price_value(value: Any) -> float | None:
+    """Normalize a raw price (a number, or a dict holding one) to a float."""
+    if isinstance(value, dict):
+        # Not `or`: a price of exactly 0 is a price.
+        raw = value.get("value")
+        value = raw if raw is not None else value.get("price")
+    return _finite(value)
 
 
 # A per-kWh price never reaches 5 EUR and a per-MWh price practically always
 # passes it, so the magnitude settles the unit whenever the sensor does not.
 MWH_MAGNITUDE_THRESHOLD = 5.0  # DEFAULT_MWH_MAGNITUDE_THRESHOLD
+
+# Currency parts of a unit that mean a hundredth of the main currency.
+_CENT_UNITS = frozenset(
+    {"ct", "cts", "cent", "cents", "c", "¢", "c€", "ct€", "€ct", "€cent", "eurocent"}
+    | {"p", "øre", "öre"}
+)
 
 
 def price_unit_scale(
@@ -137,7 +84,8 @@ def price_unit_scale(
     """Return the factor converting a sensor's prices to EUR/kWh.
 
     The sensor's ``unit_of_measurement`` decides whenever it has one: per-MWh
-    units (e.g. the OMIE integration's €/MWh) yield 0.001, anything else 1.0.
+    units (e.g. the OMIE integration's €/MWh) yield 0.001, cents per kWh
+    0.01, anything else 1.0.
     Sensors publishing no unit at all — templates, and any sensor read before
     its attributes exist — are judged on the magnitude of ``samples`` instead.
     """
@@ -145,346 +93,189 @@ def price_unit_scale(
     if state is not None:
         unit = str(state.attributes.get("unit_of_measurement") or "").lower()
     if unit:
-        return 0.001 if "mwh" in unit else 1.0
+        cents = 0.01 if unit.split("/")[0].strip() in _CENT_UNITS else 1.0
+        return cents * 0.001 if "mwh" in unit else cents
     if samples and any(abs(value) > mwh_magnitude_threshold for value in samples):
         return 0.001
     return 1.0
 
 
-def _extract_hours_dict_forecast(
-    state: State, now: datetime
-) -> tuple[list[float], list[datetime], int] | None:
-    """Extract prices from OMIE-style hour-keyed dict attributes.
+def _parse_start(value: Any) -> datetime | None:
+    """A period start (datetime or ISO string) in UTC, or None."""
+    if isinstance(value, str):
+        value = dt_util.parse_datetime(value)
+    return dt_util.as_utc(value) if isinstance(value, datetime) else None
 
-    The OMIE integration (hass_omie) exposes ``today_hours`` and
-    ``tomorrow_hours``: dicts mapping period-start datetimes (or ISO strings)
-    to prices in €/MWh. ``tomorrow_hours`` is None before publication and
-    values are None while provisional — both are skipped.
 
-    Values are returned in the sensor's own unit; the caller converts them to
-    EUR/kWh, so that every extraction path is scaled by the same rule.
+def _entry_start(entry: Any) -> datetime | None:
+    """The start timestamp of a price entry, if it carries one."""
+    if not isinstance(entry, dict):
+        return None
+    return _parse_start(entry.get("start") or entry.get("from") or entry.get("time"))
 
-    Returns:
-        (prices, start_times_utc, interval_minutes), or None when the sensor has
-        no hour-dict attributes with usable data.
+
+def _interval_minutes(starts: Iterable[datetime]) -> int:
+    """Period length (15, 30 or 60 minutes) of a series of period starts.
+
+    The smallest distance decides: a missing entry only ever makes a
+    distance longer. 60 when there is nothing to compare.
     """
-    entries: dict[datetime, float] = {}
-    found_attr = False
-    for attr_key in ("today_hours", "tomorrow_hours"):
-        hours = state.attributes.get(attr_key)
+    ordered = sorted(set(starts))
+    if len(ordered) < 2:
+        return 60
+    smallest = min((b - a).total_seconds() / 60 for a, b in pairwise(ordered))
+    return next((m for m in (60, 30, 15) if smallest >= m), 15)
+
+
+def _daily_interval_minutes(entries: list[Any]) -> int:
+    """Period length of a list that covers one local day without timestamps."""
+    if len(entries) >= 92:  # 23 h of quarters
+        return 15
+    if len(entries) >= 46:
+        return 30
+    return 60
+
+
+def _timestamped_prices(*lists: Any) -> dict[datetime, float]:
+    """Prices by UTC start from lists whose entries carry timestamps.
+
+    An entry without a timestamp is placed by its position relative to the
+    first entry in its list that has one. Empty without any timestamp.
+    """
+    result: dict[datetime, float] = {}
+    for entries in lists:
+        if not isinstance(entries, (list, tuple)):
+            continue
+        starts = [_entry_start(entry) for entry in entries]
+        anchor = next(((i, ts) for i, ts in enumerate(starts) if ts is not None), None)
+        if anchor is None:
+            continue
+        period = timedelta(minutes=_interval_minutes(ts for ts in starts if ts))
+        for i, (entry, ts) in enumerate(zip(entries, starts, strict=True)):
+            price = _normalize_price_value(entry)
+            if price is not None:
+                result[ts or anchor[1] + (i - anchor[0]) * period] = price
+    return result
+
+
+def _hour_keyed_prices(state: State) -> dict[datetime, float]:
+    """Prices from OMIE-style ``today_hours``/``tomorrow_hours`` attributes.
+
+    Dicts mapping period starts to prices; ``tomorrow_hours`` is None before
+    publication and values are None while provisional. Timestamps without a
+    time zone are UTC.
+    """
+    result: dict[datetime, float] = {}
+    for key in ("today_hours", "tomorrow_hours"):
+        hours = state.attributes.get(key)
         if not isinstance(hours, dict):
             continue
-        found_attr = True
         for raw_ts, raw_price in hours.items():
+            ts = dt_util.parse_datetime(raw_ts) if isinstance(raw_ts, str) else raw_ts
             price = _normalize_price_value(raw_price)
-            if price is None:
-                continue
-            if isinstance(raw_ts, datetime):
-                ts = raw_ts
-            elif isinstance(raw_ts, str):
-                parsed = dt_util.parse_datetime(raw_ts)
-                if parsed is None:
-                    continue
-                ts = parsed
-            else:
+            if price is None or not isinstance(ts, datetime):
                 continue
             if ts.tzinfo is None:
                 ts = ts.replace(tzinfo=dt_util.UTC)
-            entries[dt_util.as_utc(ts)] = price
+            result[dt_util.as_utc(ts)] = price
+    return result
 
-    if not found_attr or not entries:
-        return None
 
-    sorted_ts = sorted(entries)
-    interval = 60
-    if len(sorted_ts) >= 2:
-        minutes = int((sorted_ts[1] - sorted_ts[0]).total_seconds() / 60)
-        if minutes in (15, 30, 60):
-            interval = minutes
+def _daily_list_prices(today: Any, tomorrow: Any) -> dict[datetime, float]:
+    """Prices from per-day lists without timestamps.
 
-    prices: list[float] = []
-    start_times: list[datetime] = []
-    for ts in sorted_ts:
-        if ts + timedelta(minutes=interval) <= now:
+    Entry ``i`` starts ``i`` periods after that day's local midnight, in
+    elapsed time, so a 23- or 25-hour day keeps every entry in place.
+    """
+    result: dict[datetime, float] = {}
+    midnight = dt_util.start_of_local_day()
+    next_midnight = dt_util.start_of_local_day(midnight.date() + timedelta(days=1))
+    for entries, day_start in ((today, midnight), (tomorrow, next_midnight)):
+        if not isinstance(entries, list):
             continue
-        prices.append(entries[ts])
-        start_times.append(ts)
+        period = timedelta(minutes=_daily_interval_minutes(entries))
+        for i, entry in enumerate(entries):
+            price = _normalize_price_value(entry)
+            if price is not None:
+                result[dt_util.as_utc(day_start) + i * period] = price
+    return result
 
-    if not prices:
-        return None
-    return prices, start_times, interval
+
+def _list_from_now(entries: Any, now: datetime) -> dict[datetime, float]:
+    """Hourly prices without timestamps, the first for the current hour."""
+    if not isinstance(entries, (list, tuple)):
+        return {}
+    hour = now.replace(minute=0, second=0, microsecond=0)
+    return {
+        hour + timedelta(hours=i): price
+        for i, entry in enumerate(entries)
+        if (price := _normalize_price_value(entry)) is not None
+    }
 
 
-def synthesize_timestamps(
-    now: datetime, interval_minutes: int, count: int
-) -> list[datetime]:
-    """Synthesize UTC start timestamps for price entries without explicit timestamps.
+def _price_sources(state: State, now: datetime) -> Iterator[dict[datetime, float]]:
+    """The supported price formats of a sensor, most reliable first.
 
-    Floors 'now' to the nearest interval boundary and generates 'count' timestamps.
+    1. net_prices_today/tomorrow and 2. raw_today/raw_tomorrow, with
+       timestamps
+    3. today_hours/tomorrow_hours (OMIE)
+    4. forecast_prices and 5. forecast, with timestamps or from now
+    6. raw_today/raw_tomorrow and 7. today/tomorrow, by position in the day
     """
-    total_minutes = now.hour * 60 + now.minute
-    floored_minutes = (total_minutes // interval_minutes) * interval_minutes
-    floor_dt = now.replace(
-        hour=floored_minutes // 60,
-        minute=floored_minutes % 60,
-        second=0,
-        microsecond=0,
+    attrs = state.attributes
+    raw = (attrs.get("raw_today"), attrs.get("raw_tomorrow"))
+    yield _timestamped_prices(
+        attrs.get("net_prices_today"), attrs.get("net_prices_tomorrow")
     )
-    return [floor_dt + timedelta(minutes=i * interval_minutes) for i in range(count)]
+    yield _timestamped_prices(*raw)
+    yield _hour_keyed_prices(state)
+    for key in ("forecast_prices", "forecast"):
+        # Timestamps that have all passed mean an outdated forecast, not one
+        # that starts now.
+        timestamped = _timestamped_prices(attrs.get(key))
+        yield timestamped or _list_from_now(attrs.get(key), now)
+    if not _timestamped_prices(*raw):
+        yield _daily_list_prices(*raw)
+    yield _daily_list_prices(attrs.get("today"), attrs.get("tomorrow"))
 
 
-def _fill_missing_timestamps(
-    timestamps: list[datetime | None], interval_minutes: int, now: datetime
-) -> list[datetime]:
-    """Fill None entries in a timestamp list using surrounding real timestamps."""
-    anchor_idx = next((i for i, ts in enumerate(timestamps) if ts is not None), None)
-    if anchor_idx is None:
-        return synthesize_timestamps(now, interval_minutes, len(timestamps))
-    anchor = timestamps[anchor_idx]
-    if anchor is None:  # unreachable; explicit so it also holds under python -O
-        return synthesize_timestamps(now, interval_minutes, len(timestamps))
-    return [
-        ts
-        if ts is not None
-        else anchor + timedelta(minutes=(i - anchor_idx) * interval_minutes)
-        for i, ts in enumerate(timestamps)
-    ]
-
-
-def _drop_elapsed_periods(
-    prices: list[float],
-    start_times: list[datetime],
-    interval_minutes: int,
+def _on_price_grid(
+    prices: dict[datetime, float], current: float | None, now: datetime
 ) -> tuple[list[float], list[datetime], int]:
-    """Drop price periods that have already ended.
+    """Prices on consecutive periods, the first one containing `now`.
 
-    Each individual format skips elapsed entries as it reads them, but only for
-    the attribute it treats as "today" — an integration that has rolled over at
-    midnight, so that what it still publishes as tomorrow is now today, hands
-    back a forecast that starts hours in the past. So does a back-filled
-    timestamp, which is extrapolated from the first entry that carried one and
-    can therefore land before it.
-
-    Enforcing it once here, where every caller comes through, is what makes the
-    guarantee hold: the optimizer builds its whole step grid from these
-    timestamps, and a past entry silently moves the horizon into history.
-
-    Everything elapsed is dropped rather than only a leading run of it, since
-    no caller has any use for a period that is over.
+    The optimizer only uses the first start and the interval, so a hole in
+    the source would silently move every later price forward. A hole gets
+    the price before it; periods before the first known price get the
+    sensor's current value, unless a price of less than an hour ago (an
+    hourly entry on a quarter-hour grid) is still running.
     """
-    now = dt_util.utcnow()
-    period = timedelta(minutes=interval_minutes)
-    kept = [(price, ts) for price, ts in zip(prices, start_times) if ts + period > now]
-    if len(kept) == len(prices):
-        return prices, start_times, interval_minutes
-    return [price for price, _ in kept], [ts for _, ts in kept], interval_minutes
+    interval = _interval_minutes(prices)
+    period = timedelta(minutes=interval)
+    starts = sorted(prices)
+    upcoming = [ts for ts in starts if ts + period > now]
+    if not upcoming:
+        return [], [], interval
+    first = upcoming[0]
+    if first > now:
+        first -= math.ceil((first - now) / period) * period
 
-
-def _extract_price_forecast_raw(
-    state: State,
-) -> tuple[list[float], list[datetime], int]:
-    """Extract a price forecast in the sensor's own unit, with UTC start times.
-
-    Priority order (highest to lowest):
-    1. net_prices_today/tomorrow  — timestamp-based skip, interval auto-detected
-    2. raw_today/raw_tomorrow WITH per-entry timestamps — timestamp-based skip
-    2.5 today_hours/tomorrow_hours (OMIE) — hour-keyed dicts
-    3. forecast_prices             — no skip-past, interval from timestamps or 60 min
-    4. forecast (generic)          — no skip-past, interval from timestamps or 60 min
-    5. raw_today/raw_tomorrow WITHOUT timestamps — index-based skip
-    6. today/tomorrow              — index-based skip
-    7. current state value         — last resort
-
-    Timestamp-bearing formats (1 & 2) are preferred because they allow accurate
-    interval detection and correct exclusion of elapsed price periods.
-    Timestamps are synthesized for formats that carry no explicit start times.
-
-    Returns:
-        Tuple of (prices, start_times_utc, interval_minutes)
-    """
-    now = dt_util.utcnow()
-
-    # Pre-compute raw_today/raw_tomorrow once; used in priorities 2 and 5.
-    raw_today_list = state.attributes.get("raw_today")
-    raw_today_list = raw_today_list if isinstance(raw_today_list, list) else []
-    raw_tomorrow_list = state.attributes.get("raw_tomorrow")
-    raw_tomorrow_list = raw_tomorrow_list if isinstance(raw_tomorrow_list, list) else []
-    _raw_ref = raw_today_list or raw_tomorrow_list
-    _raw_first_has_ts = bool(
-        _raw_ref
-        and isinstance(_raw_ref[0], dict)
-        and (
-            _raw_ref[0].get("start")
-            or _raw_ref[0].get("from")
-            or _raw_ref[0].get("time")
-        )
-    )
-
-    # Priority 1: net_prices_today/tomorrow — these carry per-entry timestamps
-    interval_forecast: list[float] = []
-    interval_timestamps: list[datetime | None] = []
-    detected_interval = 60
-
-    def _extend_with_timestamps(entries: Any, *, skip_past: bool = False) -> bool:
-        nonlocal detected_interval
-        if not isinstance(entries, (list, tuple)):
-            return False
-
-        interval = _detect_interval_from_entries(entries)
-        if interval != 60:
-            detected_interval = interval
-
-        added = False
-        for entry in entries:
-            ts: datetime | None = None
-            if isinstance(entry, dict):
-                start = entry.get("start") or entry.get("from") or entry.get("time")
-                if isinstance(start, str):
-                    parsed = dt_util.parse_datetime(start)
-                    if parsed is not None:
-                        ts = dt_util.as_utc(parsed)
-                elif isinstance(start, datetime):
-                    ts = dt_util.as_utc(start)
-                if ts is not None and (
-                    skip_past and ts + timedelta(minutes=detected_interval) <= now
-                ):
-                    continue
-
-            price = _normalize_price_value(entry)
-            if price is not None:
-                interval_forecast.append(price)
-                interval_timestamps.append(ts)
-                added = True
-        return added
-
-    _extend_with_timestamps(state.attributes.get("net_prices_today"), skip_past=True)
-    _extend_with_timestamps(state.attributes.get("net_prices_tomorrow"))
-
-    if interval_forecast:
-        filled = _fill_missing_timestamps(interval_timestamps, detected_interval, now)
-        return interval_forecast, filled, detected_interval
-
-    # Priority 2: raw_today/raw_tomorrow WITH timestamps (before forecast_prices so
-    # that sensors providing both attributes use the timestamp-bearing format, which
-    # gives the correct sub-hourly interval instead of defaulting to 60 min).
-    if _raw_ref and _raw_first_has_ts:
-        interval_forecast = []
-        interval_timestamps = []
-        detected_interval = 60
-        _extend_with_timestamps(raw_today_list, skip_past=True)
-        _extend_with_timestamps(raw_tomorrow_list)
-        if interval_forecast:
-            filled = _fill_missing_timestamps(
-                interval_timestamps, detected_interval, now
-            )
-            return interval_forecast, filled, detected_interval
-
-    # Priority 2.5: OMIE-style hour-keyed dicts (today_hours/tomorrow_hours)
-    hours_result = _extract_hours_dict_forecast(state, now)
-    if hours_result is not None:
-        return hours_result
-
-    # Priority 3: forecast_prices — skip elapsed periods and keep real
-    # timestamps when entries carry them; plain value lists are taken as-is
-    forecast_attr = state.attributes.get("forecast_prices")
-    if isinstance(forecast_attr, (list, tuple)):
-        if _first_entry_has_timestamp(forecast_attr):
-            interval_forecast = []
-            interval_timestamps = []
-            detected_interval = 60
-            _extend_with_timestamps(forecast_attr, skip_past=True)
-            if interval_forecast:
-                filled = _fill_missing_timestamps(
-                    interval_timestamps, detected_interval, now
-                )
-                return interval_forecast, filled, detected_interval
-        interval = _detect_interval_from_entries(forecast_attr)
-        forecast: list[float] = []
-        for entry in forecast_attr:
-            price = _normalize_price_value(entry)
-            if price is not None:
-                forecast.append(price)
-        if forecast:
-            return (
-                forecast,
-                synthesize_timestamps(now, interval, len(forecast)),
-                interval,
-            )
-
-    # Priority 4: Generic forecast — same timestamp-aware skip
-    generic_forecast = state.attributes.get("forecast")
-    if isinstance(generic_forecast, (list, tuple)):
-        if _first_entry_has_timestamp(generic_forecast):
-            interval_forecast = []
-            interval_timestamps = []
-            detected_interval = 60
-            _extend_with_timestamps(generic_forecast, skip_past=True)
-            if interval_forecast:
-                filled = _fill_missing_timestamps(
-                    interval_timestamps, detected_interval, now
-                )
-                return interval_forecast, filled, detected_interval
-        interval = _detect_interval_from_entries(generic_forecast)
-        forecast = []
-        for entry in generic_forecast:
-            price = _normalize_price_value(entry)
-            if price is not None:
-                forecast.append(price)
-        if forecast:
-            return (
-                forecast,
-                synthesize_timestamps(now, interval, len(forecast)),
-                interval,
-            )
-
-    # Priority 5: raw_today/raw_tomorrow WITHOUT timestamps — index-based skip
-    if _raw_ref and not _raw_first_has_ts:
-        now_local = dt_util.now()
-        raw_interval = _detect_interval_from_entries(_raw_ref)
-        skip_index = _skip_index_since_local_midnight(now_local, raw_interval)
-        forecast = []
-        for entry in raw_today_list[skip_index:]:
-            price = _normalize_price_value(entry)
-            if price is not None:
-                forecast.append(price)
-        for entry in raw_tomorrow_list:
-            price = _normalize_price_value(entry)
-            if price is not None:
-                forecast.append(price)
-        if forecast:
-            return (
-                forecast,
-                synthesize_timestamps(now, raw_interval, len(forecast)),
-                raw_interval,
-            )
-
-    # today/tomorrow — use interval-aware skip index
-    now_local = dt_util.now()
-    today_attr = state.attributes.get("today")
-    tomorrow_attr = state.attributes.get("tomorrow")
-    interval = _detect_interval_from_entries(today_attr)
-    if interval == 60:
-        interval = _detect_interval_from_entries(tomorrow_attr)
-    skip_index = _skip_index_since_local_midnight(now_local, interval)
-    combined: list[Any] = []
-    if isinstance(today_attr, list):
-        combined.extend(today_attr[skip_index:])
-    if isinstance(tomorrow_attr, list):
-        combined.extend(tomorrow_attr)
-    forecast = []
-    for entry in combined:
-        price = _normalize_price_value(entry)
-        if price is not None:
-            forecast.append(price)
-    if forecast:
-        return forecast, synthesize_timestamps(now, interval, len(forecast)), interval
-
-    # Last resort: current state value
-    try:
-        price = float(state.state)
-    except (TypeError, ValueError):
-        return [], [], 60
-    return [price], synthesize_timestamps(now, 60, 1), 60
+    earlier = [ts for ts in starts if ts < upcoming[0]]
+    if earlier and (current is None or first - earlier[-1] < timedelta(hours=1)):
+        price = prices[earlier[-1]]
+    else:
+        price = current if current is not None else prices[upcoming[0]]
+    values: list[float] = []
+    grid: list[datetime] = []
+    index = 0
+    while first + len(grid) * period <= upcoming[-1]:
+        slot = first + len(grid) * period
+        while index < len(upcoming) and upcoming[index] <= slot:
+            price = prices[upcoming[index]]
+            index += 1
+        grid.append(slot)
+        values.append(price)
+    return values, grid, interval
 
 
 def extract_price_forecast_with_timestamps(
@@ -492,22 +283,35 @@ def extract_price_forecast_with_timestamps(
     *,
     mwh_magnitude_threshold: float = MWH_MAGNITUDE_THRESHOLD,
 ) -> tuple[list[float], list[datetime], int]:
-    """Extract a price forecast in EUR/kWh with UTC start times from a price state.
+    """Price forecast of a sensor in EUR/kWh, on consecutive periods.
 
-    Thin wrapper that converts whatever :func:`_extract_price_forecast_raw`
-    found into EUR/kWh. Scaling lives here rather than in the individual
-    formats so that a €/MWh sensor is treated identically no matter which
-    attribute it publishes — including the bare state value, which used to be
-    handed to the optimizer unscaled.
+    The first period contains now. The first format (see `_price_sources`)
+    with a price that still applies is used, else the current state.
 
     Returns:
-        Tuple of (prices in EUR/kWh, start_times_utc, interval_minutes)
+        Tuple of (prices in EUR/kWh, start_times_utc, interval_minutes);
+        empty lists when the sensor has no usable price.
     """
-    prices, start_times, interval = _extract_price_forecast_raw(state)
+    now = dt_util.utcnow()
+    current = _finite(state.state)
+    prices: list[float] = []
+    starts: list[datetime] = []
+    interval = 60
+    for source in _price_sources(state, now):
+        if source:
+            prices, starts, interval = _on_price_grid(source, current, now)
+        if prices:
+            break
+    else:
+        if current is None:
+            return [], [], 60
+        prices, interval = [current], 60
+        starts = [now.replace(minute=0, second=0, microsecond=0)]
+
     scale = price_unit_scale(state, prices, mwh_magnitude_threshold)
     if scale != 1.0:
         prices = [price * scale for price in prices]
-    return _drop_elapsed_periods(prices, start_times, interval)
+    return prices, starts, interval
 
 
 def resample_to_steps(
@@ -595,15 +399,48 @@ def get_sensor_value(
 ) -> float | None:
     """Numeric state of an entity, or ``default`` when missing/invalid."""
     state = usable_state(hass, entity_id)
-    if state is None:
-        return default
-    try:
-        value = float(state.state)
-    except (TypeError, ValueError):
-        return default
-    if math.isnan(value) or math.isinf(value):
-        return default
-    return value
+    value = _finite(state.state) if state is not None else None
+    return default if value is None else value
+
+
+# Plausible ranges in °C (exclusive). They reject the readings of a broken
+# or disconnected sensor: 0, 85 and -127 are what common probes report then.
+INDOOR_TEMPERATURE_RANGE = (0.0, 50.0)
+WATER_TEMPERATURE_RANGE = (0.0, 100.0)
+
+
+def read_temperature_c(
+    hass: Any, entity_id: str | None, valid_range: tuple[float, float]
+) -> float | None:
+    """A temperature sensor in °C, honouring its unit (°C without one).
+
+    None when unavailable, not a number, or outside `valid_range`.
+    """
+    state = usable_state(hass, entity_id)
+    value = _finite(state.state) if state is not None else None
+    if state is None or value is None:
+        return None
+    unit = state.attributes.get("unit_of_measurement")
+    if unit in (UnitOfTemperature.FAHRENHEIT, UnitOfTemperature.KELVIN):
+        value = TemperatureConverter.convert(value, unit, UnitOfTemperature.CELSIUS)
+    low, high = valid_range
+    return value if low < value < high else None
+
+
+def gas_price_eur_per_m3(
+    state: State | None, calorific_value_kwh_per_m3: float
+) -> float | None:
+    """A gas price sensor in EUR/m³, honouring its unit.
+
+    Prices per kWh or MWh are converted with the calorific value; a unit in
+    cents is scaled. Without a unit the price is taken per m³.
+    """
+    price = _finite(state.state) if state is not None else None
+    if state is None or price is None:
+        return None
+    unit = str(state.attributes.get("unit_of_measurement") or "").lower()
+    price *= price_unit_scale(state)
+    return price * calorific_value_kwh_per_m3 if "wh" in unit else price
 
 
 def read_power_kw(
@@ -616,11 +453,8 @@ def read_power_kw(
     guessed, since a factor-1000 error is worse than no reading.
     """
     state = usable_state(hass, entity_id)
-    if state is None:
-        return None
-    try:
-        value = float(state.state)
-    except (TypeError, ValueError):
+    value = _finite(state.state) if state is not None else None
+    if state is None or value is None:
         return None
     unit = state.attributes.get("unit_of_measurement") or default_unit
     if unit == "kW":
@@ -697,11 +531,8 @@ def read_flow_l_per_min(hass: Any, entity_id: str | None) -> float | None:
     like read_power_kw: a factor-60 error is worse than no reading.
     """
     state = usable_state(hass, entity_id)
-    if state is None:
-        return None
-    try:
-        value = float(state.state)
-    except (TypeError, ValueError):
+    value = _finite(state.state) if state is not None else None
+    if state is None or value is None:
         return None
     factor = _FLOW_TO_L_PER_MIN.get(str(state.attributes.get("unit_of_measurement")))
     return value * factor if factor is not None else None
@@ -710,11 +541,8 @@ def read_flow_l_per_min(hass: Any, entity_id: str | None) -> float | None:
 def read_energy_kwh(hass: Any, entity_id: str | None) -> float | None:
     """Read a cumulative energy sensor in kWh (Wh and MWh converted)."""
     state = usable_state(hass, entity_id)
-    if state is None:
-        return None
-    try:
-        value = float(state.state)
-    except (TypeError, ValueError):
+    value = _finite(state.state) if state is not None else None
+    if state is None or value is None:
         return None
     factor = {"kWh": 1.0, "Wh": 0.001, "MWh": 1000.0}.get(
         str(state.attributes.get("unit_of_measurement"))
@@ -806,9 +634,11 @@ def measured_heat_kw(
     if idle:
         return 0.0
     flow = read_flow_l_per_min(hass, config.get(CONF_FLOW_SENSOR))
-    supply = get_sensor_value(hass, config.get(CONF_SUPPLY_TEMPERATURE_SENSOR), None)
-    return_temp = get_sensor_value(
-        hass, config.get(CONF_RETURN_TEMPERATURE_SENSOR), None
+    supply = read_temperature_c(
+        hass, config.get(CONF_SUPPLY_TEMPERATURE_SENSOR), WATER_TEMPERATURE_RANGE
+    )
+    return_temp = read_temperature_c(
+        hass, config.get(CONF_RETURN_TEMPERATURE_SENSOR), WATER_TEMPERATURE_RANGE
     )
     if flow is None or supply is None or return_temp is None:
         return None
@@ -894,7 +724,9 @@ def _solar_position(
 
     # Solar time and hour angle
     solar_time = hour_utc + longitude / 15.0 + eot_min / 60.0
-    hour_angle = (solar_time - 12.0) * 15.0  # degrees; negative = morning
+    # Degrees in [-180, 180); negative = morning. Far from Greenwich the UTC
+    # hour puts the raw angle a full turn off, which swapped east and west.
+    hour_angle = ((solar_time - 12.0) * 15.0 + 180.0) % 360.0 - 180.0
 
     lat_rad = math.radians(latitude)
     dec_rad = math.radians(declination)

@@ -24,8 +24,6 @@ from homeassistant.util import dt as dt_util
 
 from .building_model import BuildingConfig, EmitterConfig
 from .calibration import (
-    MIN_INDOOR_TEMP_DELTA_C,
-    MIN_SAMPLES_TO_APPLY,
     MODE_APPLY,
     MODE_OBSERVE,
     MODE_OFF,
@@ -172,7 +170,7 @@ from .const import (
     PLAN_SUPPLY_TOLERANCE_K,
 )
 from .coordinator_heat import INDOOR_SOURCE_SENSOR, HeatCalculationCoordinator
-from .coordinator_weather import _update_failed
+from .coordinator_weather import _update_failed, weather_now
 from .delayed_save import PeriodicSave
 from .energy_signature import MIN_DAYS as SIGNATURE_MIN_DAYS
 from .energy_signature import STORAGE_VERSION as SIGNATURE_STORAGE_VERSION
@@ -187,6 +185,7 @@ from .gas_boiler_heat import (
 from .gas_boiler_heat import STORAGE_VERSION as GAS_OUTPUT_STORAGE_VERSION
 from .heatpump_model import HeatPumpConfig
 from .helpers import (
+    WATER_TEMPERATURE_RANGE,
     EnergyCounterRate,
     calculate_defrost_factor,
     delta_t_correction_k,
@@ -197,6 +196,7 @@ from .helpers import (
     offset_ramp,
     read_flow_l_per_min,
     read_power_kw,
+    read_temperature_c,
     resample_to_steps,
     schedule_is_on,
     usable_state,
@@ -343,6 +343,7 @@ class OptimizationCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # The published on/off advice and since when (plan-driven pump).
         self._plan_on: bool | None = None
         self._plan_on_since: datetime | None = None
+        self._calibration_settings = CalibrationSettings.from_config(config)
         self._calibration: ThermalCalibrationState | None = None
         self._calibration_snapshot: dict[str, Any] | None = None
         self._calibration_allowed = calibration_allowed
@@ -371,6 +372,7 @@ class OptimizationCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # Gas boiler output learned from the gas meter (gas_boiler_heat.py).
         self._gas_output = GasBoilerOutputLearner()
         self._gas_output_store: storage.Store[dict[str, Any]] | None = None
+        self._gas_output_unsaved = False
         # Daily heat balances: UA, internal gains, solar (energy_signature.py).
         self._signature = EnergySignature()
         self._signature_save: PeriodicSave | None = None
@@ -476,7 +478,7 @@ class OptimizationCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 CALIBRATION_STORAGE_VERSION,
                 f"{DOMAIN}_{self.zone_id}_thermal_calibration",
             ),
-            settings=CalibrationSettings.from_config(self.config),
+            settings=self._calibration_settings,
             heat_measured=heat_is_measured(self.config),
         )
         await self._calibration.async_load()
@@ -581,6 +583,9 @@ class OptimizationCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             await self._signature_save.flush(self._signature_data())
         if self._mass is not None:
             await self._mass.async_flush()
+        if self._gas_output_store is not None and self._gas_output_unsaved:
+            await self._gas_output_store.async_save(self._gas_output.as_dict())
+            self._gas_output_unsaved = False
         await super().async_shutdown()
 
     def inputs_ready(self) -> bool:
@@ -606,7 +611,7 @@ class OptimizationCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         After a restart the first plan may be based on the target fallback
         because the indoor sensor was not available yet. Once the sensor
         reports, this listener refreshes the plan within seconds instead of
-        leaving the stale "aan" advice until the next 15-minute poll.
+        leaving the stale "on" advice until the next 15-minute poll.
         """
         if not self.data:
             # The scheduled first refresh handles startup; heat updates
@@ -633,9 +638,8 @@ class OptimizationCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         old_state = event.data.get("old_state")
         if not new_state:
             return
-        try:
-            new_price = float(new_state.state)
-        except (ValueError, TypeError):
+        new_price = get_sensor_value(self.hass, new_state.entity_id, None)
+        if new_price is None:
             return
         recovered = old_state is None or old_state.state in ("unknown", "unavailable")
         if self.data is None and not self.inputs_ready():
@@ -1131,15 +1135,18 @@ class OptimizationCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             forecast_start,
             60,
         )
-        solar = align(heat_data.get("solar_gain_forecast") or [], forecast_start, 60)
+        # The heat data may still describe the previous hour's forecast.
+        heat_start: datetime = heat_data.get("forecast_start_utc", forecast_start)
+        solar = align(heat_data.get("solar_gain_forecast") or [], heat_start, 60)
         config = self.heat_coordinator.effective_config()
         pv = pv_surplus(
-            align(heat_data.get("pv_production_forecast") or [], forecast_start, 60),
+            align(heat_data.get("pv_production_forecast") or [], heat_start, 60),
             float(config.get(CONF_HOUSE_BASE_LOAD_W, DEFAULT_HOUSE_BASE_LOAD_W))
             / 1000.0,
             self._zone_count,
         )
-        if not outdoor:
+        weather = weather_now(weather_data, now)
+        if not outdoor or weather is None:
             raise _update_failed("no_weather_data_for_optimization")
 
         indoor_temp = float(heat_data["indoor_temperature"])
@@ -1192,14 +1199,14 @@ class OptimizationCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._record_operating_point(
             indoor_temp=indoor_temp,
             indoor_is_measured=indoor_is_measured,
-            outdoor_temp=float(weather_data["current_temperature"]),
-            humidity=float((weather_data.get("humidity_forecast") or [80.0])[0]),
+            outdoor_temp=weather.outdoor,
+            humidity=weather.humidity,
             power_kw=power_kw,
         )
         await self._maybe_record_calibration_sample(
             indoor_temp=indoor_temp,
             indoor_is_measured=indoor_is_measured,
-            outdoor_temp=float(weather_data["current_temperature"]),
+            outdoor_temp=weather.outdoor,
             solar_gain_kw=float(heat_data.get("solar_gain", 0.0)),
             supply_temp=self._measured_supply_temp()
             or (opt.supply_temps[0] if opt.supply_temps else None),
@@ -1325,15 +1332,23 @@ class OptimizationCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     def _measured_supply_temp(self) -> float | None:
         """Measured supply temperature, if a sensor is configured and valid."""
-        return get_sensor_value(
-            self.hass, self.config.get(CONF_SUPPLY_TEMPERATURE_SENSOR), None
+        return read_temperature_c(
+            self.hass,
+            self.config.get(CONF_SUPPLY_TEMPERATURE_SENSOR),
+            WATER_TEMPERATURE_RANGE,
+        )
+
+    def _measured_return_temp(self) -> float | None:
+        """Measured return temperature, if a sensor is configured and valid."""
+        return read_temperature_c(
+            self.hass,
+            self.config.get(CONF_RETURN_TEMPERATURE_SENSOR),
+            WATER_TEMPERATURE_RANGE,
         )
 
     def _measured_water_delta_t(self, supply: float) -> float | None:
         """Measured supply-return spread, if a return sensor gives a plausible one."""
-        return_temp = get_sensor_value(
-            self.hass, self.config.get(CONF_RETURN_TEMPERATURE_SENSOR), None
-        )
+        return_temp = self._measured_return_temp()
         if return_temp is None:
             return None
         spread = (
@@ -1510,9 +1525,7 @@ class OptimizationCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             ),
             flow=read_flow_l_per_min(self.hass, self.config.get(CONF_FLOW_SENSOR)),
             supply=self._measured_supply_temp(),
-            return_temp=get_sensor_value(
-                self.hass, self.config.get(CONF_RETURN_TEMPERATURE_SENSOR), None
-            ),
+            return_temp=self._measured_return_temp(),
         )
         if run is not None:
             calibration.record_offset_run(run)
@@ -1619,25 +1632,23 @@ class OptimizationCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     def _record_cop_window(self, now: datetime, power_kw: float | None) -> None:
         """Feed the COP window; record a finished window as a COP sample."""
         calibration = self._calibration
-        weather = self.heat_coordinator.weather_coordinator.data
+        weather = weather_now(self.heat_coordinator.weather_coordinator.data, now)
         if (
             calibration is None
             or self.calibration_mode() == MODE_OFF
             or not self._calibration_allowed
-            or not weather
+            or weather is None
             or not heat_is_measured(self.config)
         ):
             return
-        outdoor = float(weather["current_temperature"])
-        humidity = float((weather.get("humidity_forecast") or [80.0])[0])
         result = self._cop_window.update(
             now,
             running=power_kw is not None and power_kw >= self._min_running_power_kw,
             heat_kw=self._measured_heat_kw(),
             power_kw=power_kw,
-            outdoor_temp=outdoor,
+            outdoor_temp=weather.outdoor,
             supply_temp=self._measured_supply_temp(),
-            humidity=humidity,
+            humidity=weather.humidity,
             excluded=self._active_exclusion() is not None,
         )
         if result is None:
@@ -1727,14 +1738,14 @@ class OptimizationCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     def _update_signature(self, now: datetime) -> None:
         """Add one minute to today's heat balance; refit at a day change."""
         heat_data = self.heat_coordinator.data
-        weather = self.heat_coordinator.weather_coordinator.data
+        weather = weather_now(self.heat_coordinator.weather_coordinator.data, now)
         if (
             not heat_data
-            or not weather
+            or weather is None
             or heat_data.get("indoor_temperature_source") != INDOOR_SOURCE_SENSOR
         ):
             return
-        outdoor = float(weather["current_temperature"])
+        outdoor = weather.outdoor
         supply = self._measured_supply_temp()
         closed = self._signature.tick(
             now,
@@ -1760,15 +1771,15 @@ class OptimizationCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """Advance the mass observer on the measured air; learn when due."""
         mass = self._mass
         heat_data = self.heat_coordinator.data
-        weather = self.heat_coordinator.weather_coordinator.data
+        weather = weather_now(self.heat_coordinator.weather_coordinator.data, now)
         if (
             mass is None
             or not heat_data
-            or not weather
+            or weather is None
             or heat_data.get("indoor_temperature_source") != INDOOR_SOURCE_SENSOR
         ):
             return
-        outdoor = float(weather["current_temperature"])
+        outdoor = weather.outdoor
         supply = self._measured_supply_temp()
         if supply is None and self.data and self.data.get("supply_temps"):
             supply = float(self.data["supply_temps"][0])
@@ -1928,7 +1939,7 @@ class OptimizationCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self._calibration_applied()
             and calibration is not None
             and calibration.emitter_fit is not None
-            and calibration.emitter_fit.usable
+            and calibration.emitter_fit.usable_with(self._calibration_settings)
         ):
             fit = calibration.emitter_fit
             scale = self._modelled_heat_scale()
@@ -1988,7 +1999,9 @@ class OptimizationCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         calibration = self._calibration
         if not self._calibration_applied() or calibration is None:
             return heatpump
-        if calibration.cop_fit is not None and calibration.cop_fit.usable:
+        if calibration.cop_fit is not None and calibration.cop_fit.usable_with(
+            self._calibration_settings
+        ):
             heatpump.base_cop_at_35 = calibration.cop_fit.base_cop
             heatpump.outdoor_temp_coefficient = calibration.cop_fit.outdoor_coefficient
             heatpump.k_factor = calibration.cop_fit.k_factor
@@ -2061,6 +2074,7 @@ class OptimizationCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         )
         if changed and self._gas_output_store is not None:
             self._gas_output_store.async_delay_save(self._gas_output.as_dict, 60)
+            self._gas_output_unsaved = True
 
     def _gas_boiler_heat_summary(self) -> dict[str, Any]:
         """Where the gas boiler's heat in the building model comes from."""
@@ -2079,11 +2093,8 @@ class OptimizationCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """Cumulative heat delivered by the gas boiler, from its gas meter."""
         sensor = self.config.get(CONF_GAS_METER_SENSOR)
         state = self.hass.states.get(sensor) if sensor else None
-        if state is None or state.state in ("unknown", "unavailable"):
-            return None
-        try:
-            value = float(state.state)
-        except (TypeError, ValueError):
+        value = get_sensor_value(self.hass, sensor, None)
+        if state is None or value is None:
             return None
         efficiency = float(
             self.config.get(CONF_GAS_BOILER_EFFICIENCY, DEFAULT_GAS_BOILER_EFFICIENCY)
@@ -2276,7 +2287,7 @@ class OptimizationCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 if len(self._signature.days) < SIGNATURE_MIN_DAYS
                 else STATUS_PROVISIONAL
             )
-        if calibration.sample_count < MIN_SAMPLES_TO_APPLY:
+        if calibration.sample_count < calibration.settings.min_samples_to_apply:
             return STATUS_COLLECTING
         if not calibration.ready:
             return STATUS_PROVISIONAL
@@ -2287,18 +2298,19 @@ class OptimizationCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         calibration = self._calibration
         prior = self.calibration_prior()
         fit = calibration.fit if calibration else None
+        samples_needed = self._calibration_settings.min_samples_to_apply
         summary: dict[str, Any] = {
             "status": self.calibration_status(),
             "mode": self.calibration_mode(),
             "sample_count": calibration.sample_count if calibration else 0,
-            "samples_needed": MIN_SAMPLES_TO_APPLY,
+            "samples_needed": samples_needed,
             "short_windows_used": self._short_windows_apply(),
             "progress_pct": min(
                 100,
                 round(
                     100
                     * (calibration.sample_count if calibration else 0)
-                    / MIN_SAMPLES_TO_APPLY
+                    / max(1, samples_needed)
                     if self._short_windows_apply()
                     else 100 * len(self._signature.days) / SIGNATURE_MIN_DAYS
                 ),
@@ -2361,8 +2373,8 @@ class OptimizationCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if cop_fit is not None:
             result |= {
                 "cop_samples": cop_fit.sample_count,
-                "cop_usable": cop_fit.usable,
-                "cop_reason": cop_fit.unusable_reason(),
+                "cop_usable": cop_fit.usable_with(self._calibration_settings),
+                "cop_reason": cop_fit.unusable_reason(self._calibration_settings),
                 "learned_cop_at_a0_w35": round(cop_fit.base_cop, 2),
                 "learned_k_factor": round(cop_fit.k_factor, 3),
                 "learned_outdoor_coefficient": round(cop_fit.outdoor_coefficient, 3),
@@ -2377,7 +2389,7 @@ class OptimizationCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if emitter_fit is not None:
             result |= {
                 "emitter_samples": emitter_fit.sample_count,
-                "emitter_usable": emitter_fit.usable,
+                "emitter_usable": emitter_fit.usable_with(self._calibration_settings),
                 "learned_emitter_power_kw": round(emitter_fit.nominal_power_kw, 1),
                 "learned_emitter_exponent": round(emitter_fit.exponent, 2),
                 "learned_water_delta_t": round(emitter_fit.water_delta_t, 1),
@@ -2578,7 +2590,10 @@ class OptimizationCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             if gas_from_meter
             else self._calibration_min_hours
         )
-        if abs(moved) < MIN_INDOOR_TEMP_DELTA_C or elapsed_h < min_hours:
+        if (
+            abs(moved) < self._calibration_settings.min_indoor_temp_delta_c
+            or elapsed_h < min_hours
+        ):
             if elapsed_h > self._calibration_max_hours:
                 calibration.record_exclusion(RESULT_ELAPSED_GAP)
                 self._calibration_snapshot = None
@@ -2699,4 +2714,6 @@ class OptimizationCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 round(1.0 - mae / persistence, 2) if persistence > 1e-6 else None
             ),
             "errors_k": [round(a[1], 2) for a in recent[-48:]],
-        } | residual_diagnosis([a[1] for a in self._accuracy])
+        } | residual_diagnosis(
+            [a[1] for a in self._accuracy], self._calibration_settings
+        )

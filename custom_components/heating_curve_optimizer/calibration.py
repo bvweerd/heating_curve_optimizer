@@ -1069,6 +1069,13 @@ class ThermalCalibrationState:
         default_factory=lambda: dict.fromkeys(EXCLUSION_RESULTS, 0)
     )
 
+    def __post_init__(self) -> None:
+        """Size the sample windows to the configured length."""
+        maxlen = self.settings.calibration_window
+        self.samples = deque(self.samples, maxlen=maxlen)
+        self.cop_samples = deque(self.cop_samples, maxlen=maxlen)
+        self.emitter_samples = deque(self.emitter_samples, maxlen=maxlen)
+
     @property
     def sample_count(self) -> int:
         return len(self.samples)

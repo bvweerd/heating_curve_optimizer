@@ -15,7 +15,6 @@ from custom_components.heating_curve_optimizer.companion_integrations import (
     FIELD_CONSUMPTION_PRICE_SENSOR,
     FIELD_GRID_EXPORT_SENSOR,
     FIELD_GRID_IMPORT_SENSOR,
-    FIELD_POWER_CONSUMPTION,
     FIELD_PRODUCTION_PRICE_SENSOR,
     detect_gas_price_sensor,
     detect_main_flow_sensors,
@@ -45,9 +44,10 @@ async def test_battery_controller_only_uses_raw_price_sensors(hass: HomeAssistan
     entry = MockConfigEntry(
         domain=BATTERY_CONTROLLER_DOMAIN,
         data={
-            "power_consumption_sensors": ["sensor.hp_power"],
-            "grid_import_sensors": ["sensor.grid_import"],
-            "grid_export_sensors": ["sensor.grid_export"],
+            "power_consumption_sensors": ["sensor.grid_import_w"],
+            "power_production_sensors": ["sensor.grid_export_w"],
+            "grid_import_sensors": ["sensor.grid_import_kwh"],
+            "grid_export_sensors": ["sensor.grid_export_kwh"],
             "price_sensor": "sensor.raw_price",
             "feed_in_price_sensor": "sensor.raw_feed_in_price",
         },
@@ -56,14 +56,16 @@ async def test_battery_controller_only_uses_raw_price_sensors(hass: HomeAssistan
 
     detected = detect_main_flow_sensors(hass)
 
-    assert detected[FIELD_POWER_CONSUMPTION].entity_id == "sensor.hp_power"
-    assert detected[FIELD_GRID_IMPORT_SENSOR].entity_id == "sensor.grid_import"
-    assert detected[FIELD_GRID_EXPORT_SENSOR].entity_id == "sensor.grid_export"
+    # Battery Controller's "power consumption" is the grid meter in W; its
+    # grid import/export sensors are kWh counters.
+    assert "power_consumption" not in detected
+    assert detected[FIELD_GRID_IMPORT_SENSOR].entity_id == "sensor.grid_import_w"
+    assert detected[FIELD_GRID_EXPORT_SENSOR].entity_id == "sensor.grid_export_w"
     assert detected[FIELD_CONSUMPTION_PRICE_SENSOR].entity_id == "sensor.raw_price"
     assert (
         detected[FIELD_PRODUCTION_PRICE_SENSOR].entity_id == "sensor.raw_feed_in_price"
     )
-    assert detected[FIELD_POWER_CONSUMPTION].source == "Battery Controller"
+    assert detected[FIELD_GRID_IMPORT_SENSOR].source == "Battery Controller"
 
 
 @pytest.mark.asyncio
@@ -73,8 +75,7 @@ async def test_battery_controller_ignores_migrated_away_consumption_field(
     """electricity_consumption_sensors is a pre-v6 field battery_controller
     itself migrates away automatically (see its async_migrate_entry) - it
     no longer exists on any real, current install, so it must not be read
-    as a fallback for power_consumption. Only power_consumption_sensors
-    (the current field) is a valid source."""
+    as a fallback for the grid import power."""
     entry = MockConfigEntry(
         domain=BATTERY_CONTROLLER_DOMAIN,
         data={"electricity_consumption_sensors": ["sensor.elec_consumption"]},
@@ -83,7 +84,7 @@ async def test_battery_controller_ignores_migrated_away_consumption_field(
 
     detected = detect_main_flow_sensors(hass)
 
-    assert FIELD_POWER_CONSUMPTION not in detected
+    assert detected == {}
 
 
 @pytest.mark.asyncio

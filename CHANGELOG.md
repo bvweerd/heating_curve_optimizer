@@ -10,6 +10,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 First release of the redesigned integration. There are no earlier
 deployments to migrate from.
 
+### Input data safety
+- Prices: a price of 0 is kept, a missing period no longer shifts all later
+  prices, an outdated forecast is ignored, tomorrow's prices are not applied
+  to today, day lists of 92+ values are read as quarters, cent units are
+  converted.
+- Weather: missing values are filled from the hour before instead of read as
+  0 °C, a series without the current hour is rejected, and during an outage
+  the forecast for the hour replaces the last "current" temperature.
+- Indoor sensor: readings outside 0-50 °C, not a number, or older than
+  12 hours count as unavailable. °F and K sensors are converted.
+- Gas comparison: electricity prices per MWh and gas prices per kWh or MWh
+  are converted.
+- Setup offers Battery Controller's grid power sensors as grid sensors; its
+  grid import meter was offered as the heat pump's power sensor.
+- Expert calibration settings are used everywhere they apply.
+
 ### Building model
 - Ventilation: one *natural* type instead of basic/standard/leaky, one
   heat-recovery type instead of 50/70/90 %, with average winter air

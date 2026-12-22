@@ -41,9 +41,11 @@ from .const import (
     CONF_CONSUMPTION_PRICE_SENSOR,
     CONF_GAS_COMFORT_BACKUP,
     CONF_GAS_PRICE_SENSOR,
+    CONF_MWH_MAGNITUDE_THRESHOLD,
     DEFAULT_COMFORT_LOOKAHEAD_HOURS,
     DEFAULT_COMFORT_TOLERANCE_C,
     DEFAULT_GAS_COMFORT_BACKUP,
+    DEFAULT_MWH_MAGNITUDE_THRESHOLD,
     DOMAIN,
 )
 from .coordinator_heat import INDOOR_SOURCE_SENSOR, HeatCalculationCoordinator
@@ -51,7 +53,12 @@ from .coordinator_optimization import OptimizationCoordinator
 from .coordinator_weather import _update_failed
 from .gas_boiler_model import GasBoilerConfig, compare_heat_pump_and_gas
 from .heatpump_model import HeatPumpConfig
-from .helpers import usable_state
+from .helpers import (
+    gas_price_eur_per_m3,
+    get_sensor_value,
+    price_unit_scale,
+    usable_state,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -255,10 +262,9 @@ class GasBoilerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         state = self.hass.states.get(self._gas_price_sensor)
         if not state or state.state in ("unknown", "unavailable"):
             return None
-        try:
-            return float(state.state)
-        except (ValueError, TypeError):
-            return None
+        return gas_price_eur_per_m3(
+            state, GasBoilerConfig.from_config(self.config).calorific_value_kwh_per_m3
+        )
 
     async def _async_update_data(self) -> dict[str, Any]:
         """Compute the heat-pump vs. gas-boiler cost comparison."""
@@ -299,13 +305,24 @@ class GasBoilerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 "gas_boiler_electricity_price_unavailable",
                 translation_placeholders={"sensor": self._electricity_price_sensor},
             )
-        try:
-            electricity_price = float(electricity_state.state)
-        except (ValueError, TypeError) as err:
+        electricity_price = get_sensor_value(
+            self.hass, self._electricity_price_sensor, None
+        )
+        if electricity_price is None:
             raise _update_failed(
                 "gas_boiler_electricity_price_unavailable",
                 translation_placeholders={"sensor": self._electricity_price_sensor},
-            ) from err
+            )
+        # In EUR/kWh, by the same rule as the plan's prices.
+        electricity_price *= price_unit_scale(
+            electricity_state,
+            [electricity_price],
+            float(
+                self.config.get(
+                    CONF_MWH_MAGNITUDE_THRESHOLD, DEFAULT_MWH_MAGNITUDE_THRESHOLD
+                )
+            ),
+        )
 
         heat_data = self.heat_coordinator.data
         optimization_data = self.optimization_coordinator.data

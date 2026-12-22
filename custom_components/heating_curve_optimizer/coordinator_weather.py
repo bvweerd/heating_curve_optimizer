@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import logging
+import math
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, NamedTuple
 
 import aiohttp
 from homeassistant.config_entries import ConfigEntry
@@ -17,7 +18,7 @@ from homeassistant.helpers.update_coordinator import (
 from homeassistant.util import dt as dt_util
 
 from .const import CONF_OUTDOOR_TEMPERATURE_SENSOR, DOMAIN
-from .helpers import get_sensor_value
+from .helpers import read_temperature_c
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -29,6 +30,44 @@ LOCAL_CORRECTION_FADE_HOURS = 6
 LOCAL_CORRECTION_MAX_K = 5.0
 # Readings outside this range are a faulty sensor (°C).
 LOCAL_TEMPERATURE_RANGE = (-40.0, 60.0)
+# How long the "current" weather stays current when updates fail; after that
+# the forecast for the hour is used.
+CURRENT_WEATHER_MAX_AGE = timedelta(hours=1)
+DEFAULT_HUMIDITY = 80.0
+
+
+class WeatherNow(NamedTuple):
+    """The weather that applies at one moment."""
+
+    outdoor: float
+    humidity: float
+    # Index of the current hour in the hourly series.
+    hour: int
+
+
+def weather_now(data: dict[str, Any] | None, now: datetime) -> WeatherNow | None:
+    """The weather at `now`, also when the last updates failed.
+
+    The coordinator keeps its last data during an outage. The current
+    temperature in it is only used while recent; later the forecast for this
+    hour stands in, and None is returned once the forecast has run out.
+    """
+    if not data:
+        return None
+    temps = data["temperature_forecast"]
+    hour = max(0, int((now - data["forecast_start_utc"]).total_seconds() // 3600))
+    if now - data["timestamp"] <= CURRENT_WEATHER_MAX_AGE:
+        outdoor = float(data["current_temperature"])
+    elif hour < len(temps):
+        outdoor = float(temps[hour])
+    else:
+        return None
+    humidity = data.get("humidity_forecast") or []
+    return WeatherNow(
+        outdoor,
+        float(humidity[hour]) if hour < len(humidity) else DEFAULT_HUMIDITY,
+        hour,
+    )
 
 
 def _update_failed(
@@ -51,6 +90,19 @@ def _parse_utc(timestamp: str) -> datetime | None:
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=dt_util.UTC)
     return parsed
+
+
+def _filled(values: list[float | None]) -> list[float]:
+    """The series with each missing value replaced by the one before it (at
+    the start: the first known one). Empty when nothing is known."""
+    last = next((v for v in values if v is not None), None)
+    if last is None:
+        return []
+    result: list[float] = []
+    for value in values:
+        last = value if value is not None else last
+        result.append(last)
+    return result
 
 
 def _corrected_forecast(forecast: list[float], difference: float) -> list[float]:
@@ -97,11 +149,9 @@ class WeatherDataCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     def _local_outdoor_temperature(self) -> float | None:
         """The configured outdoor sensor's reading, if it is plausible."""
-        value = get_sensor_value(self.hass, self._outdoor_sensor, None)
-        if value is None:
-            return None
-        low, high = LOCAL_TEMPERATURE_RANGE
-        return float(value) if low <= value <= high else None
+        return read_temperature_c(
+            self.hass, self._outdoor_sensor, LOCAL_TEMPERATURE_RANGE
+        )
 
     async def _async_update_data(self) -> dict[str, Any]:
         """Fetch weather and radiation data from open-meteo.com."""
@@ -123,37 +173,39 @@ class WeatherDataCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                         translation_placeholders={"status": str(resp.status)},
                     )
                 data = await resp.json()
-        except (aiohttp.ClientError, TimeoutError) as err:
+        except (aiohttp.ClientError, TimeoutError, ValueError) as err:
             raise _update_failed(
                 "connection_error",
                 translation_placeholders={"error": str(err)},
             ) from err
 
-        hourly = data.get("hourly", {})
-        times = hourly.get("time", [])
-        temps = hourly.get("temperature_2m", [])
-        if not times or not temps:
+        hourly = data.get("hourly") or {}
+        times = hourly.get("time") or []
+        hour_start = dt_util.utcnow().replace(minute=0, second=0, microsecond=0)
+        # Only a series that contains this hour describes now.
+        start_idx = next(
+            (i for i, raw in enumerate(times) if _parse_utc(raw) == hour_start), None
+        )
+        if start_idx is None:
             raise _update_failed("no_forecast_data")
 
-        hour_start = dt_util.utcnow().replace(minute=0, second=0, microsecond=0)
-        start_idx = 0
-        for i, raw in enumerate(times):
-            parsed = _parse_utc(raw)
-            if parsed is not None and parsed >= hour_start:
-                start_idx = i
-                break
-
-        def _series(key: str, offset: int = 0) -> list[float]:
-            raw = hourly.get(key) or []
+        def _raw_series(key: str, offset: int = 0) -> list[float | None]:
             first = start_idx + offset
             return [
-                round(float(v), 2) if v is not None else 0.0
-                for v in raw[first : first + FORECAST_HOURS]
+                round(float(v), 2)
+                if isinstance(v, (int, float)) and math.isfinite(v)
+                else None
+                for v in (hourly.get(key) or [])[first : first + FORECAST_HOURS]
             ]
 
-        temp_forecast = _series("temperature_2m")
-        current = data.get("current", {})
-        current_temp = current.get("temperature_2m")
+        def _radiation(key: str) -> list[float]:
+            # Radiation is a preceding-hour mean: slot i+1 covers hour i.
+            return [v if v is not None else 0.0 for v in _raw_series(key, 1)]
+
+        temp_forecast = _filled(_raw_series("temperature_2m"))
+        if not temp_forecast:
+            raise _update_failed("no_forecast_data")
+        current_temp = (data.get("current") or {}).get("temperature_2m")
         if current_temp is None:
             current_temp = temp_forecast[0]
 
@@ -171,11 +223,10 @@ class WeatherDataCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 "sensor" if local is not None else "forecast"
             ),
             "temperature_forecast": temp_forecast,
-            "humidity_forecast": _series("relative_humidity_2m"),
-            # Radiation is a preceding-hour mean: slot i+1 covers hour i.
-            "radiation_forecast": _series("shortwave_radiation", 1),
-            "dni_forecast": _series("direct_normal_irradiance", 1),
-            "diffuse_forecast": _series("diffuse_radiation", 1),
+            "humidity_forecast": _filled(_raw_series("relative_humidity_2m")),
+            "radiation_forecast": _radiation("shortwave_radiation"),
+            "dni_forecast": _radiation("direct_normal_irradiance"),
+            "diffuse_forecast": _radiation("diffuse_radiation"),
             "forecast_start_utc": hour_start,
             "timestamp": dt_util.utcnow(),
         }

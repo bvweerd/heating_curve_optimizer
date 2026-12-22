@@ -8,7 +8,12 @@ from datetime import timedelta
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import Event, EventStateChangedData, HomeAssistant, State
+from homeassistant.core import (
+    Event,
+    EventStateChangedData,
+    HomeAssistant,
+    callback,
+)
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
@@ -41,23 +46,26 @@ from .const import (
     DOMAIN,
     ENTITY_MANAGED_OPTIONS,
 )
-from .coordinator_weather import WeatherDataCoordinator, _update_failed
-from .helpers import calculate_pv_forecast, calculate_window_solar_gain
+from .coordinator_weather import (
+    WeatherDataCoordinator,
+    _update_failed,
+    weather_now,
+)
+from .helpers import (
+    INDOOR_TEMPERATURE_RANGE,
+    calculate_pv_forecast,
+    calculate_window_solar_gain,
+    read_temperature_c,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
 INDOOR_SOURCE_SENSOR = "sensor"
 INDOOR_SOURCE_TARGET = "target_fallback"
-
-
-def _numeric_state(state: State | None) -> float | None:
-    """A state's numeric value, or None when missing/unavailable/non-numeric."""
-    if state is None:
-        return None
-    try:
-        return float(state.state)
-    except (TypeError, ValueError):
-        return None
+# A thermometer that has not reported for this long is taken as dead: Home
+# Assistant keeps showing its last value, and planning on a frozen value
+# would heat (or not heat) without end.
+INDOOR_SENSOR_MAX_AGE = timedelta(hours=12)
 
 
 class HeatCalculationCoordinator(DataUpdateCoordinator[dict[str, Any]]):
@@ -95,6 +103,9 @@ class HeatCalculationCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             CONF_INDOOR_TEMPERATURE_SENSOR
         )
         self._unsub: Any = None
+        self._unsub_weather: Any = None
+        # The last indoor reading a refresh was requested or made for.
+        self._seen_indoor: float | None = None
         # The building model the optimizer uses (learned UA, gains, solar
         # factor), set once the optimization coordinator exists; until then
         # the label-based model.
@@ -116,7 +127,12 @@ class HeatCalculationCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         return config
 
     async def async_setup(self) -> None:
-        """Track the indoor temperature sensor."""
+        """Track the weather and the indoor temperature sensor."""
+        # Also keeps the weather polling when its own sensors are disabled:
+        # a coordinator without listeners stops updating.
+        self._unsub_weather = self.weather_coordinator.async_add_listener(
+            self._handle_weather_update
+        )
         if self._indoor_temp_sensor:
             self._unsub = async_track_state_change_event(
                 self.hass,
@@ -124,25 +140,52 @@ class HeatCalculationCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 self._handle_indoor_temp_change,
             )
 
+    @callback
+    def _handle_weather_update(self) -> None:
+        """Recalculate on new weather, so both cover the same hours."""
+        if self.weather_coordinator.last_update_success:
+            self.hass.async_create_task(self.async_request_refresh())
+
     async def _handle_indoor_temp_change(
         self, event: Event[EventStateChangedData]
     ) -> None:
         """Refresh on a significant change, or when the sensor drops out or recovers."""
-        old_value = _numeric_state(event.data.get("old_state"))
-        new_value = _numeric_state(event.data.get("new_state"))
+        old_value = self._seen_indoor
+        new_value = self._measured_indoor()
         if (old_value is None) != (new_value is None) or (
             old_value is not None
             and new_value is not None
             and abs(new_value - old_value) >= 0.5
         ):
+            self._seen_indoor = new_value
             await self.async_request_refresh()
 
     async def async_shutdown(self) -> None:
         """Clean up event tracking."""
-        if self._unsub:
-            self._unsub()
-            self._unsub = None
+        for unsub in (self._unsub, self._unsub_weather):
+            if unsub:
+                unsub()
+        self._unsub = None
+        self._unsub_weather = None
         await super().async_shutdown()
+
+    def _measured_indoor(self) -> float | None:
+        """The indoor sensor in °C; None when it cannot be trusted.
+
+        That is: unavailable, not a plausible room temperature, or silent
+        for `INDOOR_SENSOR_MAX_AGE`.
+        """
+        if not self._indoor_temp_sensor:
+            return None
+        state = self.hass.states.get(self._indoor_temp_sensor)
+        if (
+            state is None
+            or dt_util.utcnow() - state.last_reported > INDOOR_SENSOR_MAX_AGE
+        ):
+            return None
+        return read_temperature_c(
+            self.hass, self._indoor_temp_sensor, INDOOR_TEMPERATURE_RANGE
+        )
 
     def _read_indoor_temperature(self, target_temp: float) -> tuple[float, str]:
         """Measured indoor temperature, or the target temperature as fallback.
@@ -156,15 +199,10 @@ class HeatCalculationCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if not self._indoor_temp_sensor:
             ir.async_delete_issue(self.hass, DOMAIN, issue_id)
             return target_temp, INDOOR_SOURCE_TARGET
-        state = self.hass.states.get(self._indoor_temp_sensor)
-        if state is not None and state.state not in ("unknown", "unavailable"):
-            try:
-                value = float(state.state)
-            except (ValueError, TypeError):
-                pass
-            else:
-                ir.async_delete_issue(self.hass, DOMAIN, issue_id)
-                return value, INDOOR_SOURCE_SENSOR
+        value = self._seen_indoor = self._measured_indoor()
+        if value is not None:
+            ir.async_delete_issue(self.hass, DOMAIN, issue_id)
+            return value, INDOOR_SOURCE_SENSOR
         # During startup the sensor's integration may not be loaded yet;
         # the issue is raised on the first refresh after Home Assistant runs.
         if not self.hass.is_running:
@@ -183,7 +221,8 @@ class HeatCalculationCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     async def _async_update_data(self) -> dict[str, Any]:
         """Calculate heat loss, gains and PV production."""
         weather_data = self.weather_coordinator.data
-        if not weather_data:
+        weather = weather_now(weather_data, dt_util.utcnow())
+        if weather is None:
             ir.async_create_issue(
                 self.hass,
                 DOMAIN,
@@ -233,7 +272,7 @@ class HeatCalculationCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 hysteresis_lower + hysteresis_upper
             )
 
-        outdoor_temp = float(weather_data["current_temperature"])
+        outdoor_temp = weather.outdoor
         temp_forecast: list[float] = weather_data["temperature_forecast"]
         heat_loss = building.heat_loss_kw(indoor_temp, outdoor_temp)
         heat_loss_forecast = [
@@ -250,7 +289,9 @@ class HeatCalculationCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         pv_forecast = await self.hass.async_add_executor_job(
             self._calculate_pv_production, weather_data, timestamps
         )
-        solar_gain = solar_forecast[0] if solar_forecast else 0.0
+        solar_gain = (
+            solar_forecast[weather.hour] if weather.hour < len(solar_forecast) else 0.0
+        )
         internal_gain = building.internal_gain_kw
         # `solar_gain` stays the window model's raw gain (the optimizer and
         # the calibration apply the solar factor themselves); the effective
@@ -279,6 +320,8 @@ class HeatCalculationCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "pv_production_forecast": [round(v, 3) for v in pv_forecast],
             "net_heat_loss": round(net_heat_loss, 3),
             "net_heat_loss_forecast": [round(v, 3) for v in net_forecast],
+            # Start of every hourly forecast in this data.
+            "forecast_start_utc": weather_data["forecast_start_utc"],
             "outdoor_temperature": outdoor_temp,
             "indoor_temperature": indoor_temp,
             "indoor_temperature_source": indoor_source,

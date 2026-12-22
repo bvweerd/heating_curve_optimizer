@@ -460,7 +460,7 @@ async def async_remove_config_entry_device(
     hass: HomeAssistant, config_entry: ConfigEntry, device_entry: dr.DeviceEntry
 ) -> bool:
     """Allow removing devices left behind by deleted subentries."""
-    active = {config_entry.entry_id}
+    active = {config_entry.entry_id, f"{config_entry.entry_id}_heat_pump"}
     for subentry_id, subentry in config_entry.subentries.items():
         if subentry.subentry_type == ZONE_SUBENTRY_TYPE:
             active.add(f"{config_entry.entry_id}_{subentry_id}")
