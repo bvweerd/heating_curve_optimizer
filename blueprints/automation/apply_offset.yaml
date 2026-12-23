@@ -1,0 +1,110 @@
+blueprint:
+  name: "Heating Curve Optimizer: apply the offset"
+  description: >-
+    Writes the advised heating curve offset to your heat pump whenever it
+    changes. Without an advice (no prices or no weather) the heat pump keeps
+    its last offset, unless you choose a safe offset below.
+  domain: automation
+  source_url: https://github.com/bvweerd/heating_curve_optimizer/blob/dev/blueprints/automation/apply_offset.yaml
+  homeassistant:
+    min_version: 2025.4.0
+  input:
+    offset_sensor:
+      name: Offset sensor
+      description: >-
+        "Planned offset" ("Geplande offset" in Dutch), or "Active offset"
+        if you configured grid sensors.
+      selector:
+        entity:
+          filter:
+            - integration: heating_curve_optimizer
+              domain: sensor
+    heat_pump_offset:
+      name: Offset setting of the heat pump
+      description: >-
+        The number entity that shifts the heating curve. The offset is kept
+        within the lowest and highest value it accepts.
+      selector:
+        entity:
+          filter:
+            - domain:
+                - number
+                - input_number
+    use_safe_offset:
+      name: Go to a safe offset when there is no advice
+      default: false
+      selector:
+        boolean: {}
+    safe_offset:
+      name: Safe offset
+      description: 0 is the heating curve as set on the heat pump.
+      default: 0
+      selector:
+        number:
+          min: -10
+          max: 10
+          step: 1
+          unit_of_measurement: °C
+          mode: box
+    missing_hours:
+      name: Time without an advice before the safe offset is used
+      default: 3
+      selector:
+        number:
+          min: 1
+          max: 48
+          unit_of_measurement: h
+          mode: box
+
+mode: queued
+max: 2
+max_exceeded: silent
+
+triggers:
+  - trigger: state
+    id: advice
+    entity_id: !input offset_sensor
+    not_to:
+      - unavailable
+      - unknown
+  - trigger: state
+    id: missing
+    entity_id: !input offset_sensor
+    to:
+      - unavailable
+      - unknown
+    for:
+      hours: !input missing_hours
+  # An offset that changed while the heat pump was away is sent when it returns.
+  - trigger: state
+    id: heat_pump_back
+    entity_id: !input heat_pump_offset
+    from:
+      - unavailable
+      - unknown
+
+actions:
+  - variables:
+      offset_sensor: !input offset_sensor
+      heat_pump_offset: !input heat_pump_offset
+      use_safe_offset: !input use_safe_offset
+      safe_offset: !input safe_offset
+      wanted: >-
+        {% if is_number(states(offset_sensor)) %}
+          {{ states(offset_sensor) }}
+        {% elif use_safe_offset and trigger.id == 'missing' %}
+          {{ safe_offset }}
+        {% endif %}
+  - condition: template
+    value_template: "{{ is_number(wanted) and is_number(states(heat_pump_offset)) }}"
+  - variables:
+      lowest: "{{ state_attr(heat_pump_offset, 'min') | float(-99) }}"
+      highest: "{{ state_attr(heat_pump_offset, 'max') | float(99) }}"
+      offset: "{{ [[wanted | float, lowest] | max, highest] | min }}"
+  - condition: template
+    value_template: "{{ offset != states(heat_pump_offset) | float }}"
+  - action: "{{ heat_pump_offset.split('.')[0] }}.set_value"
+    target:
+      entity_id: !input heat_pump_offset
+    data:
+      value: "{{ offset }}"

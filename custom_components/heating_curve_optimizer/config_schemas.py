@@ -634,7 +634,9 @@ def build_zone_schema(defaults: dict[str, Any]) -> vol.Schema:
     return vol.Schema(
         {
             vol.Required("name", description=d("name")): TextSelector(),
-            vol.Required(CONF_AREA_M2, description=d(CONF_AREA_M2)): _number(
+            # Optional only for the form: Home Assistant fills a required number
+            # with its lowest value. validate_zone_input asks for it.
+            vol.Optional(CONF_AREA_M2, description=d(CONF_AREA_M2)): _number(
                 5, 2000, 1, "m²"
             ),
             vol.Required(
@@ -758,6 +760,8 @@ def validate_zone_input(
     name = str(user_input.get("name", "")).strip()
     if not name:
         return {}, "name_required"
+    if user_input.get(CONF_AREA_M2) is None:
+        return {}, "area_required"
     data: dict[str, Any] = {"name": name}
     for key in _ZONE_FLOAT_KEYS:
         data[key] = float(user_input[key])

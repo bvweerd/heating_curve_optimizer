@@ -549,6 +549,8 @@
       },
       "error": {
         "name_required": "Een naam is verplicht.",
+        "area_required": "Vul het verwarmde vloeroppervlak in. Het hele plan is daarop gebaseerd.",
+        "area_small": "Het verwarmde vloeroppervlak is kleiner dan 20 m². Klopt dat voor deze verwarmingsgroep? Pas het aan, of verzend nogmaals om het te bevestigen.",
         "zone_curve_incomplete": "Vul beide stooklijntemperaturen in, of laat beide leeg.",
         "curve_supply_range": "De aanvoertemperatuur aan de warme kant moet lager zijn dan aan de koude kant."
       },
@@ -904,6 +906,10 @@
     "indoor_sensor_unavailable": {
       "title": "Binnentemperatuursensor niet beschikbaar",
       "description": "De binnentemperatuursensor **{sensor}** is niet beschikbaar, meldt een onmogelijke temperatuur of heeft 12 uur niets gemeld. Tot hij weer normaal meet, neemt de optimizer aan dat de ruimte op de doeltemperatuur is en staat de kalibratie stil."
+    },
+    "small_area": {
+      "title": "Controleer het vloeroppervlak van {zone}",
+      "description": "De verwarmingszone **{zone}** heeft een verwarmd vloeroppervlak van {area} m². Het warmteverlies, en daarmee het hele plan, is hierop gebaseerd. Open de instellingen van de zone op de integratiepagina en vul het juiste oppervlak in, of verzend het tweemaal om het te bevestigen."
     },
     "comfort_schedule_unavailable": {
       "title": "Thuis-schema niet beschikbaar",

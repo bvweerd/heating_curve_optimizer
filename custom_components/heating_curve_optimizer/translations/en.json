@@ -549,6 +549,8 @@
       },
       "error": {
         "name_required": "A name is required.",
+        "area_required": "Fill in the heated floor area. The whole plan is based on it.",
+        "area_small": "The heated floor area is less than 20 m². Is that right for this heating circuit? Correct it, or submit again to confirm it.",
         "zone_curve_incomplete": "Fill in both curve temperatures, or leave both empty.",
         "curve_supply_range": "The supply temperature at the warm end must be lower than at the cold end."
       },
@@ -904,6 +906,10 @@
     "indoor_sensor_unavailable": {
       "title": "Indoor temperature sensor unavailable",
       "description": "The indoor temperature sensor **{sensor}** is unavailable, reports an impossible temperature, or has not reported for 12 hours. Until it reports normally again, the optimizer assumes the room is at its target temperature and calibration is paused."
+    },
+    "small_area": {
+      "title": "Check the floor area of {zone}",
+      "description": "The heating zone **{zone}** has a heated floor area of {area} m². The heat loss, and with it the whole plan, is based on this. Open the zone's settings on the integration page and fill in the right area, or submit it twice to confirm it."
     },
     "comfort_schedule_unavailable": {
       "title": "Home schedule unavailable",

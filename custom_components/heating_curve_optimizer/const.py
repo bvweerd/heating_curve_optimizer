@@ -19,6 +19,10 @@ CONF_PRODUCTION_PRICE_SENSOR = "production_price_sensor"
 
 # Zone subentry: building
 CONF_AREA_M2 = "area_m2"
+# Set when the user confirmed a floor area below SMALL_AREA_M2.
+CONF_SMALL_AREA_CONFIRMED = "small_area_confirmed"
+# Smaller than any house or floor: more likely a slip than a heating circuit.
+SMALL_AREA_M2 = 20.0
 CONF_ENERGY_LABEL = "energy_label"
 CONF_INTERNAL_GAINS_W_PER_M2 = "internal_gains_w_per_m2"
 # Average internal heat gains of an occupied dwelling (people, appliances,

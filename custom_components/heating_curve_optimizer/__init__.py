@@ -21,17 +21,20 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.start import async_at_started
 
 from .const import (
+    CONF_AREA_M2,
     CONF_GAS_BOILER_EFFICIENCY,
     CONF_GAS_BOILER_HEAT_OUTPUT_KW,
     CONF_GAS_BOILER_HEAT_POWER_SENSOR,
     CONF_GAS_BOILER_HEATING_SENSOR,
     CONF_GAS_CALORIFIC_VALUE,
     CONF_GAS_METER_SENSOR,
+    CONF_SMALL_AREA_CONFIRMED,
     DOMAIN,
     ENTITY_MANAGED_OPTIONS,
     GAS_SUBENTRY_TYPE,
     PLATFORMS,
     PV_SUBENTRY_TYPE,
+    SMALL_AREA_M2,
     ZONE_SUBENTRY_TYPE,
 )
 from .coordinator_heat import HeatCalculationCoordinator
@@ -318,6 +321,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     )
 
     zone_subentries = _zone_subentries(entry)
+    _async_check_floor_areas(hass, entry)
     heat_coordinator: HeatCalculationCoordinator | None = None
     optimization_coordinator: OptimizationCoordinator | None = None
     zones: dict[str, dict[str, Any]] = {}
@@ -486,6 +490,25 @@ async def async_remove_config_entry_device(
         domain == DOMAIN and identifier in active
         for domain, identifier in device_entry.identifiers
     )
+
+
+def _async_check_floor_areas(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Point out zones whose floor area looks like the form's old default."""
+    for subentry_id, subentry in _zone_subentries(entry):
+        area = float(subentry.data.get(CONF_AREA_M2) or 0.0)
+        if area < SMALL_AREA_M2 and not subentry.data.get(CONF_SMALL_AREA_CONFIRMED):
+            ir.async_create_issue(
+                hass,
+                DOMAIN,
+                f"small_area_{entry.entry_id}_{subentry_id}",
+                is_fixable=False,
+                severity=ir.IssueSeverity.WARNING,
+                translation_key="small_area",
+                translation_placeholders={
+                    "zone": subentry.title,
+                    "area": f"{area:g}",
+                },
+            )
 
 
 def _async_delete_issues(hass: HomeAssistant, entry: ConfigEntry) -> None:
