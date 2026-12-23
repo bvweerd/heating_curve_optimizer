@@ -52,16 +52,19 @@ from .config_schemas import (
     validate_zone_input,
 )
 from .const import (
+    CONF_AREA_M2,
     CONF_GAS_PRICE_SENSOR,
     CONF_PV_DC_COUPLED,
     CONF_PV_EFFICIENCY_FACTOR,
     CONF_PV_ORIENTATION,
     CONF_PV_PEAK_POWER_KWP,
     CONF_PV_TILT,
+    CONF_SMALL_AREA_CONFIRMED,
     DOMAIN,
     ENTITY_MANAGED_OPTIONS,
     GAS_SUBENTRY_TYPE,
     PV_SUBENTRY_TYPE,
+    SMALL_AREA_M2,
     ZONE_SUBENTRY_TYPE,
 )
 
@@ -234,6 +237,22 @@ class HeatingCurveOptimizerOptionsFlow(OptionsFlow):
 class HeatingZoneSubentryFlow(ConfigSubentryFlow):
     """Add or edit a heating zone."""
 
+    _questioned_area: float | None = None
+
+    def _small_area_error(self, data: dict[str, Any]) -> str | None:
+        """Ask once whether a very small floor area is right.
+
+        Submitting the same area again confirms it.
+        """
+        area = data[CONF_AREA_M2]
+        if area >= SMALL_AREA_M2:
+            return None
+        if area != self._questioned_area:
+            self._questioned_area = area
+            return "area_small"
+        data[CONF_SMALL_AREA_CONFIRMED] = True
+        return None
+
     def _live_setpoints(self, subentry_id: str | None) -> dict[str, Any]:
         """Setpoints that the number and climate entities keep in the entry's
         options, when they belong to this zone: the first one, or the one
@@ -270,7 +289,7 @@ class HeatingZoneSubentryFlow(ConfigSubentryFlow):
         errors: dict[str, str] = {}
         if user_input is not None:
             data, error = validate_zone_input(user_input)
-            if error is None:
+            if (error := error or self._small_area_error(data)) is None:
                 self._drop_live_setpoints(None)
                 return self.async_create_entry(title=data["name"], data=data)
             errors["base"] = error
@@ -288,7 +307,7 @@ class HeatingZoneSubentryFlow(ConfigSubentryFlow):
         errors: dict[str, str] = {}
         if user_input is not None:
             data, error = validate_zone_input(user_input)
-            if error is None:
+            if (error := error or self._small_area_error(data)) is None:
                 self._drop_live_setpoints(subentry.subentry_id)
                 return self.async_update_and_abort(
                     self._get_entry(), subentry, title=data["name"], data=data

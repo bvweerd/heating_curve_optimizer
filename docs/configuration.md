@@ -78,7 +78,7 @@ The *Expert* sections are described in [Expert settings](expert-settings.md).
 | Setting | Default | Notes |
 |---|---|---|
 | Name | — | |
-| Heated floor area | — | m². |
+| Heated floor area | — | m², required. Below 20 m² the form asks to confirm it. |
 | Energy label | C | Starting point for the heat loss: NTA 8800 energy use × heating share / degree days as the transmission loss, plus ventilation and envelope leakage (tighter for better labels). The label measures primary energy, not insulation, so this is an estimate; the energy signature and the mass model replace it once learned. |
 | Ventilation | natural | The system in the house: natural (grilles, windows), mechanical exhaust, balanced, or balanced with heat recovery. Its average winter air change plus leakage from the label give the ventilation loss. |
 | Ceiling height | 2.5 m | Volume for the ventilation loss. |

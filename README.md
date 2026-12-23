@@ -45,9 +45,9 @@ restart.
    its heating curve.
 2. On the integration page, **Add heating zone**: floor area, energy label,
    construction, emitters, windows, setpoint and indoor temperature sensor.
-3. Apply `sensor.heating_curve_optimizer_planned_offset` to your heat pump;
-   the [quick start](https://bvweerd.github.io/heating_curve_optimizer/quick-start/)
-   has an example automation.
+3. Apply the *Planned offset* sensor to your heat pump; the
+   [quick start](https://bvweerd.github.io/heating_curve_optimizer/quick-start/)
+   has a blueprint for it.
 
 ## Development
 

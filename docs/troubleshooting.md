@@ -21,6 +21,13 @@ logger:
 - **No weather data**: open-meteo.com could not be reached. The last forecast
   is used for the hours it covers.
 
+## The offset is not applied to the heat pump
+
+Does the entity ID in your automation exist? It
+[depends on your language](quick-start.md#writing-the-automation-yourself),
+and a wrong ID gives no error. The [blueprint](quick-start.md#4-apply-the-offset)
+avoids this.
+
 ## The offset is always low, or always high
 
 - Without a usable indoor sensor the plan starts from the target temperature:

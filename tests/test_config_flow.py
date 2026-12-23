@@ -4,9 +4,11 @@ from __future__ import annotations
 
 from unittest.mock import patch
 
+import voluptuous as vol
 from homeassistant import config_entries
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.helpers import issue_registry as ir
 
 from custom_components.heating_curve_optimizer.config_schemas import (
     flatten_main_input,
@@ -407,6 +409,75 @@ async def test_a_second_zone_leaves_the_first_target_alone(
     await setup_entry(hass, entry)
     await _submit_zone(hass, entry, 18.0)
     assert _target_in_use(entry) == 21.5
+
+
+async def _zone_form(hass, entry, subentry_id: str | None = None):
+    """Open the zone form; returns its first step and a function to submit it."""
+    context = {"source": "user"}
+    if subentry_id is not None:
+        context = {"source": "reconfigure", "subentry_id": subentry_id}
+    form = await hass.config_entries.subentries.async_init(
+        (entry.entry_id, "heating_zone"), context=context
+    )
+    shown = {
+        str(k): (k.description or {}).get("suggested_value")
+        for k in form["data_schema"].schema
+    }
+    filled = {k: v for k, v in shown.items() if v is not None} | {"name": "Zone"}
+
+    async def _submit(**changes):
+        result = await hass.config_entries.subentries.async_configure(
+            form["flow_id"], user_input=filled | changes
+        )
+        await hass.async_block_till_done()
+        return result
+
+    return form, _submit
+
+
+async def test_the_floor_area_has_no_default_and_is_required(
+    hass, mock_open_meteo, price_state
+):
+    """Home Assistant fills a required number with its minimum: a 5 m² house."""
+    entry = make_entry(zones=0)
+    await setup_entry(hass, entry)
+    form, submit = await _zone_form(hass, entry)
+    (area,) = (k for k in form["data_schema"].schema if k == "area_m2")
+    assert not isinstance(area, vol.Required)
+    assert (area.description or {}).get("suggested_value") is None
+    assert (await submit())["errors"] == {"base": "area_required"}
+    assert (await submit(area_m2=120))["type"] == "create_entry"
+
+
+async def test_a_small_floor_area_has_to_be_confirmed(
+    hass, mock_open_meteo, price_state
+):
+    entry = make_entry(zones=0)
+    await setup_entry(hass, entry)
+    _, submit = await _zone_form(hass, entry)
+    assert (await submit(area_m2=5))["errors"] == {"base": "area_small"}
+    # Another small area is a new question.
+    assert (await submit(area_m2=12))["errors"] == {"base": "area_small"}
+    assert (await submit(area_m2=12))["type"] == "create_entry"
+    (zone,) = entry.subentries.values()
+    assert zone.data["area_m2"] == 12
+    assert not ir.async_get(hass).issues
+
+
+async def test_an_existing_small_zone_keeps_working_and_is_pointed_out(
+    hass, mock_open_meteo, price_state
+):
+    entry = make_entry(zone_overrides={"area_m2": 5.0})
+    await setup_entry(hass, entry)
+    (zone_id,) = entry.subentries
+    issue_id = (DOMAIN, f"small_area_{entry.entry_id}_{zone_id}")
+    assert entry.runtime_data.heat_coordinator.data["heat_loss"] > 0
+    issue = ir.async_get(hass).issues[issue_id]
+    assert issue.translation_placeholders == {"zone": "Zone 1", "area": "5"}
+
+    _, submit = await _zone_form(hass, entry, zone_id)
+    assert (await submit(area_m2=120))["type"] == "abort"
+    assert issue_id not in ir.async_get(hass).issues
 
 
 async def test_abandoned_setup_does_not_block_a_new_one(hass: HomeAssistant) -> None:

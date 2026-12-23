@@ -5,6 +5,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- A blueprint that applies the offset to the heat pump, with an optional safe
+  offset when there is no plan. It works in every language; the example
+  automation only worked with English entity IDs.
+- The floor area of a new zone starts empty instead of at 5 m² and is
+  required. An area below 20 m² has to be confirmed; for existing zones a
+  repair issue asks to check it.
+
 ### Safety on bad input
 - Prices: a price of 0 is kept, a missing period no longer shifts all later
   prices, an outdated forecast is ignored, tomorrow's prices are not applied

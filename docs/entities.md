@@ -1,6 +1,7 @@
 # Entities
 
-Entity IDs assume English names and the default device names. The unique ID
+Entity IDs assume English names and the default device names; in another
+language they differ, see [how to find yours](quick-start.md#writing-the-automation-yourself). The unique ID
 is the entry (or zone) ID plus the key in the last column.
 
 ## Main device
